@@ -3,7 +3,7 @@ mod commit;
 mod git;
 mod rewrite;
 pub use commit::{Commit, Fields, LABELS};
-pub use rewrite::{Change, Plan};
+pub use rewrite::{Change, Outcome, Plan};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 pub type Result<T> = std::result::Result<T, String>;
@@ -11,12 +11,19 @@ pub type Drafts = BTreeMap<String, Fields>;
 pub const PAGE: usize = 200;
 
 #[derive(Clone, Debug)]
+pub struct Backup {
+    pub name: String,
+    pub target: String,
+    pub time: String,
+}
+#[derive(Clone, Debug)]
 pub struct Repository {
     pub path: String,
     pub branch: String,
     pub tip: String,
     pub branches: Vec<String>,
     pub upstream: Option<String>,
+    pub backups: Vec<Backup>,
 }
 #[derive(Clone)]
 pub struct History {
@@ -62,12 +69,41 @@ impl Repository {
                 |b| format!("Local branch {b} not found"),
             )
         })?;
+        let prefix = format!("refs/knife-backup/{branch}/");
+        let backups = git::read(
+            &path,
+            &[
+                "for-each-ref",
+                "--sort=-refname",
+                "--format=%(refname)%09%(objectname)",
+                &prefix,
+            ],
+        )?
+        .lines()
+        .filter_map(|line| {
+            let (name, target) = line.split_once('\t')?;
+            let key = name.strip_prefix(&prefix)?;
+            if key.contains('/') {
+                return None;
+            }
+            let seconds = key.split('-').next()?.parse().ok()?;
+            let time = chrono::DateTime::from_timestamp(seconds, 0)?
+                .format("%Y-%m-%d %H:%M:%S UTC")
+                .to_string();
+            Some(Backup {
+                name: name.into(),
+                target: target.into(),
+                time,
+            })
+        })
+        .collect();
         Ok(Self {
             path,
             branch,
             tip,
             branches,
             upstream,
+            backups,
         })
     }
     pub fn page(&self, skip: usize, limit: usize) -> Result<(Vec<Arc<Commit>>, bool)> {

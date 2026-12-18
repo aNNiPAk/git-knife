@@ -119,6 +119,41 @@ impl Commit {
         }
         Ok(())
     }
+    fn person(&self, f: &Fields, i: usize, old: &str) -> Result<String> {
+        let time = if f[i + 2] == self.fields[i + 2] {
+            old.rsplit_once("> ")
+                .ok_or("Invalid date")?
+                .1
+                .to_owned()
+        } else {
+            stamp(&f[i + 2])?
+        };
+        Ok(format!("{} <{}> {}", f[i], f[i + 1], time))
+    }
+    pub(crate) fn rebuild(&self, path: &str, f: &Fields, parents: &[String]) -> Result<String> {
+        let mut iter = parents.iter();
+        let mut header = Vec::new();
+        for line in &self.headers {
+            header.push(match line.split_once(' ') {
+                Some(("parent", _)) => {
+                    format!("parent {}", iter.next().ok_or("Parent not found")?)
+                }
+                Some(("author", _)) => format!("author {}", self.person(f, 1, line)?),
+                Some(("committer", _)) => format!("committer {}", self.person(f, 4, line)?),
+                _ => line.clone(),
+            });
+        }
+        let expected = format!("{}\n\n{}", header.join("\n"), f[0]);
+        // Preserve uncommon headers and the exact message, including absence of a final LF.
+        Ok(git::run(
+            path,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            &[],
+            Some(&expected),
+        )?
+        .trim()
+        .to_owned())
+    }
 }
 
 /// Parse by byte length. Separators such as 0x1e and 0x1f can occur in real messages.
