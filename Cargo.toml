@@ -4,6 +4,12 @@ edition = "2024"
 version = "0.4.0-alpha.1"
 publish = false
 
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
 [profile.dev]
 debug = 0
 

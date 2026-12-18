@@ -1,2 +1,103 @@
-pub mod git;
+//! A snapshot is tied to a local branch tip. Pages and previews use that object ID.
+mod commit;
+mod git;
+pub use commit::{Commit, Fields, LABELS};
+use std::sync::Arc;
 pub type Result<T> = std::result::Result<T, String>;
+pub const PAGE: usize = 200;
+
+#[derive(Clone, Debug)]
+pub struct Repository {
+    pub path: String,
+    pub branch: String,
+    pub tip: String,
+    pub branches: Vec<String>,
+    pub upstream: Option<String>,
+}
+#[derive(Clone)]
+pub struct History {
+    pub repo: Repository,
+    pub rows: Vec<Arc<Commit>>,
+    pub more: bool,
+}
+
+impl Repository {
+    pub fn open(path: &str, wanted: Option<&str>) -> Result<Self> {
+        if path.is_empty() {
+            return Err("Enter the repository path".into());
+        }
+        let path = git::read(path, &["rev-parse", "--show-toplevel"])?;
+        let refs = git::read(
+            &path,
+            &[
+                "for-each-ref",
+                "--format=%(refname:strip=2)%09%(objectname)%09%(upstream)%09%(HEAD)%09%(symref)",
+                "refs/heads",
+            ],
+        )?;
+        let mut branches = vec![];
+        let mut selected = None;
+        for line in refs.lines() {
+            let parts: Vec<_> = line.split('\t').collect();
+            if let [name, tip, upstream, head, ""] = parts.as_slice() {
+                branches.push(name.to_string());
+                if wanted.map_or(*head == "*", |b| b == *name)
+                    || (wanted.is_none() && selected.is_none())
+                {
+                    selected = Some((
+                        name.to_string(),
+                        tip.to_string(),
+                        (!upstream.is_empty()).then(|| upstream.to_string()),
+                    ));
+                }
+            }
+        }
+        let (branch, tip, upstream) = selected.ok_or_else(|| {
+            wanted.map_or_else(
+                || "No local branches with commits".to_owned(),
+                |b| format!("Local branch {b} not found"),
+            )
+        })?;
+        Ok(Self {
+            path,
+            branch,
+            tip,
+            branches,
+            upstream,
+        })
+    }
+    pub fn page(&self, skip: usize, limit: usize) -> Result<(Vec<Arc<Commit>>, bool)> {
+        let ids = git::read(
+            &self.path,
+            &[
+                "rev-list",
+                "--topo-order",
+                &format!("--skip={skip}"),
+                &format!("--max-count={}", limit + 1),
+                &self.tip,
+                "--",
+            ],
+        )?;
+        let list: Vec<_> = ids.lines().collect();
+        let data = commit::batch(&self.path, &list[..list.len().min(limit)])?;
+        Ok((data.into_iter().map(Arc::new).collect(), list.len() > limit))
+    }
+    pub fn history(self) -> Result<History> {
+        let (rows, more) = self.page(0, PAGE)?;
+        Ok(History {
+            repo: self,
+            rows,
+            more,
+        })
+    }
+}
+impl History {
+    pub fn load_all(&mut self) -> Result<()> {
+        while self.more {
+            let (page, more) = self.repo.page(self.rows.len(), 2000)?;
+            self.rows.extend(page);
+            self.more = more;
+        }
+        Ok(())
+    }
+}
