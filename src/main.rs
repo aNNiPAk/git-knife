@@ -6,7 +6,7 @@ use gpui_component::{
     Root, Theme, ThemeMode,
     input::{InputEvent, InputState},
 };
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
@@ -28,6 +28,20 @@ struct Knife {
     scroll: UniformListScrollHandle,
 }
 
+fn launch(args: &[String]) -> Result<(String, Option<String>)> {
+    let args = if args.first().is_some_and(|s| s == "--") {
+        &args[1..]
+    } else {
+        args
+    };
+    match args {
+        [] => Ok((".".into(), None)),
+        [one] if Path::new(one).is_dir() => Ok((one.clone(), None)),
+        [branch] => Ok((".".into(), Some(branch.clone()))),
+        [path, branch] => Ok((path.clone(), Some(branch.clone()))),
+        _ => Err("Usage: git-knife [--] [folder] [branch]".into()),
+    }
+}
 impl Knife {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut input = |hint: &'static str| cx.new(|cx| InputState::new(w, cx).placeholder(hint));
@@ -226,6 +240,7 @@ impl Knife {
     }
 }
 fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
     Application::new()
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx| {
@@ -251,7 +266,10 @@ fn main() {
                 |w, cx| {
                     let view = cx.new(|cx| {
                         let mut s = Knife::new(w, cx);
-                        s.open(".".into(), None, true, w, cx);
+                        match launch(&args) {
+                            Ok((path, branch)) => s.open(path, branch, args.is_empty(), w, cx),
+                            Err(e) => s.say(e, true, cx),
+                        }
                         s
                     });
                     let guard = view.downgrade();
@@ -287,4 +305,21 @@ fn main() {
             .expect("Cannot create the GPUI window");
             cx.activate(true)
         });
+}
+
+#[cfg(all(test, feature = "ui-tests"))]
+mod tests {
+    use super::launch;
+    #[test]
+    fn cli_launch() {
+        assert_eq!(
+            launch(&["--".into(), ".".into(), "feature/a".into()]).unwrap(),
+            (".".into(), Some("feature/a".into()))
+        );
+        assert_eq!(
+            launch(&["main".into()]).unwrap(),
+            (".".into(), Some("main".into()))
+        );
+        assert!(launch(&["a".into(), "b".into(), "c".into()]).is_err());
+    }
 }
