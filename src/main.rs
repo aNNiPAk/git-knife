@@ -8,12 +8,21 @@ use gpui_component::{
 };
 use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Edit,
+    Branches,
+}
 struct Knife {
     path: Entity<InputState>,
     history: Option<Arc<History>>,
+    panel: Panel,
+    selected: usize,
+    editor: Vec<Entity<InputState>>,
     status: String,
     error: bool,
     busy: bool,
+    scroll: UniformListScrollHandle,
 }
 
 impl Knife {
@@ -29,9 +38,13 @@ impl Knife {
         Self {
             path,
             history: None,
+            panel: Panel::Edit,
+            selected: 0,
+            editor: vec![],
             status: "Select a folder or enter a path".into(),
             error: false,
             busy: false,
+            scroll: UniformListScrollHandle::new(),
         }
     }
     fn say(&mut self, text: impl Into<String>, error: bool, cx: &mut Context<Self>) {
@@ -127,6 +140,57 @@ impl Knife {
         self.path
             .update(cx, |p, cx| p.set_value(h.repo.path.clone(), w, cx));
         self.history = Some(Arc::new(h));
+        self.scroll = UniformListScrollHandle::new();
+        self.select(0, w, cx);
+    }
+    fn select(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(row) = self.history.as_ref().and_then(|h| h.rows.get(i)) else {
+            return;
+        };
+        self.panel = Panel::Edit;
+        self.selected = i;
+        self.editor.clear();
+        for (k, v) in row.fields.iter().enumerate() {
+            let input = cx.new(|cx| {
+                let state = InputState::new(w, cx);
+                let state = if k == 0 {
+                    state.multi_line(true).rows(5)
+                } else {
+                    state
+                };
+                state.default_value(v.clone())
+            });
+            self.editor.push(input);
+        }
+        cx.notify();
+    }
+    fn more(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(h) = self.history.clone() else {
+            return;
+        };
+        self.job(
+            "Loading commits…",
+            move || {
+                let mut next = (*h).clone();
+                if all {
+                    next.load_all()?
+                } else {
+                    let (page, more) = next.repo.page(next.rows.len(), git_knife::PAGE)?;
+                    next.rows.extend(page);
+                    next.more = more;
+                }
+                Ok(next)
+            },
+            |s, h, _, cx| {
+                s.say(format!("Commits loaded: {}", h.rows.len()), false, cx);
+                s.history = Some(Arc::new(h))
+            },
+            w,
+            cx,
+        )
     }
 }
 fn main() {

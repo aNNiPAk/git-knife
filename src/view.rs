@@ -1,4 +1,6 @@
 use super::*;
+use git_knife::LABELS;
+use gpui::prelude::FluentBuilder;
 use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -76,6 +78,227 @@ impl Knife {
                 .disabled(self.busy),
             )
     }
+    fn toolbar(&self, h: &History, cx: &Context<Self>) -> Div {
+        row()
+            .h(px(54.))
+            .flex_shrink_0()
+            .px_5()
+            .border_b_1()
+            .border_color(rgb(EDGE))
+            .child(
+                button(
+                    "branches",
+                    format!("Branch  /  {}", h.repo.branch),
+                    cx,
+                    |s, _, cx| {
+                        if s.can_leave(cx) {
+                            s.panel = Panel::Branches
+                        }
+                    },
+                )
+                .max_w(px(280.)),
+            )
+            .child(
+                button("refresh", "Refresh", cx, |s, w, cx| {
+                    let r = &s.history.as_ref().unwrap().repo;
+                    s.open(r.path.clone(), Some(r.branch.clone()), false, w, cx)
+                })
+                .ghost(),
+            )
+            .child(fill())
+    }
+    fn list(&self, h: &History, cx: &Context<Self>) -> Div {
+        let list = uniform_list(
+            "history",
+            h.rows.len(),
+            cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                let h = s.history.as_ref().unwrap();
+                range
+                    .map(|i| {
+                        let c = &h.rows[i];
+                        let f = &c.fields;
+                        let active = i == s.selected;
+                        let marker = if active { MINT } else { EDGE };
+                        let subject = f[0]
+                            .lines()
+                            .next()
+                            .filter(|x| !x.is_empty())
+                            .unwrap_or("No subject");
+                        div()
+                            .id(("commit", i))
+                            .debug_selector(|| format!("commit-{i}"))
+                            .cursor_pointer()
+                            .h(px(65.))
+                            .w_full()
+                            .border_b_1()
+                            .border_color(rgb(EDGE))
+                            .bg(rgb(if active { 0x1b3336 } else { BASE }))
+                            .hover(|d| d.bg(rgb(0x202c36)))
+                            .on_click(cx.listener(move |s, _, w, cx| s.select(i, w, cx)))
+                            .child(
+                                row()
+                                    .size_full()
+                                    .pr_4()
+                                    .gap_3()
+                                    .child(div().h_full().w(px(3.)).bg(rgb(marker)))
+                                    .child(
+                                        column()
+                                            .flex_1()
+                                            .gap_1()
+                                            .child(
+                                                row()
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .truncate()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .child(subject.to_string()),
+                                                    )
+                                                    .when(c.signed, |d| {
+                                                        d.child(
+                                                            muted("Signed").text_color(rgb(MINT)),
+                                                        )
+                                                    })
+                                                    .when(c.parents.len() > 1, |d| {
+                                                        d.child(
+                                                            muted("Merge")
+                                                                .text_color(rgb(0xb7a6fa)),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                row()
+                                                    .child(
+                                                        muted(c.short().to_string())
+                                                            .text_color(rgb(MINT)),
+                                                    )
+                                                    .child(muted(f[1].clone()).flex_1().truncate())
+                                                    .child(muted(
+                                                        f[3].chars()
+                                                            .take(16)
+                                                            .collect::<String>()
+                                                            .replace('T', " "),
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(self.scroll.clone())
+        .size_full();
+        column()
+            .flex_1()
+            .h_full()
+            .child(
+                row()
+                    .h(px(48.))
+                    .px_4()
+                    .flex_shrink_0()
+                    .child(title("History"))
+                    .child(muted(h.repo.path.clone()).flex_1().truncate())
+                    .child(muted(format!(
+                        "Loaded: {}{}",
+                        h.rows.len(),
+                        if h.more { "+" } else { "" }
+                    ))),
+            )
+            .child(div().flex_1().min_h_0().overflow_hidden().child(list))
+            .when(h.more, |d| {
+                d.child(
+                    row()
+                        .p_3()
+                        .flex_shrink_0()
+                        .child(button("more", "Load 200 more", cx, |s, w, cx| {
+                            s.more(false, w, cx)
+                        }))
+                        .child(
+                            button("all", "Load all", cx, |s, w, cx| {
+                                s.more(true, w, cx)
+                            })
+                            .ghost(),
+                        ),
+                )
+            })
+    }
+    fn editor_panel(&self, h: &History, _cx: &Context<Self>) -> Div {
+        let c = &h.rows[self.selected];
+        let field = |i: usize| {
+            column()
+                .gap_1()
+                .flex_shrink_0()
+                .child(muted(LABELS[i]))
+                .child(Input::new(&self.editor[i]).disabled(true))
+        };
+        column()
+            .gap_3()
+            .child(
+                row()
+                    .child(title("Metadata"))
+                    .child(muted(c.short().to_string()).text_color(rgb(MINT))),
+            )
+            .child(field(0))
+            .children([1, 4].map(|i| {
+                column()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .child(
+                        row()
+                            .child(fill().child(field(i)))
+                            .child(fill().child(field(i + 1))),
+                    )
+                    .child(field(i + 2))
+            }))
+            .child(muted(
+                "Date and time with time zone · 2026-03-01T10:00:00+03:00",
+            ))
+    }
+    fn panel(&self, h: &History, cx: &Context<Self>) -> AnyElement {
+        let body = match self.panel {
+            Panel::Edit => self.editor_panel(h, cx),
+            Panel::Branches => {
+                let branches = h.repo.branches.iter().enumerate().map(|(i, b)| {
+                    button(("branch", i), b.clone(), cx, move |s, w, cx| {
+                        let r = &s.history.as_ref().unwrap().repo;
+                        s.open(r.path.clone(), Some(r.branches[i].clone()), false, w, cx)
+                    })
+                    .disabled(b == &h.repo.branch)
+                });
+                column()
+                    .gap_2()
+                    .child(title("Local branches"))
+                    .children(branches)
+            }
+        };
+        column()
+            .w(px(462.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(PANEL))
+            .border_l_1()
+            .border_color(rgb(EDGE))
+            .when(self.panel != Panel::Edit, |d| {
+                d.child(
+                    row().px_4().pt_3().child(
+                        button("back", "←  Back to editor", cx, |s, w, cx| {
+                            s.select(s.selected, w, cx)
+                        })
+                        .ghost(),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .id("side")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(body),
+            )
+            .into_any_element()
+    }
 }
 impl Render for Knife {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -86,12 +309,14 @@ impl Render for Knife {
                 .items_center()
                 .child(title(self.status.clone()))
         } else if let Some(h) = &self.history {
-            column()
-                .p_4()
-                .gap_2()
-                .child(title(h.repo.branch.clone()))
-                .child(muted(h.repo.path.clone()))
-                .child(format!("Commits loaded: {}", h.rows.len()))
+            column().flex_1().child(self.toolbar(h, cx)).child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_0()
+                    .child(self.list(h, cx))
+                    .child(self.panel(h, cx)),
+            )
         } else {
             column()
                 .flex_1()
