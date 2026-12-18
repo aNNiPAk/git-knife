@@ -65,6 +65,7 @@ fn check(
                 return;
             }
             toggle(s, *v);
+            s.matches = None;
             if s.panel == Panel::Review
                 && let Err(e) = s.prefs.save()
             {
@@ -131,6 +132,10 @@ impl Knife {
                 .ghost(),
             )
             .child(fill())
+            .child(button("bulk", "Find and replace", cx, |s, _, _| {
+                s.panel = Panel::Bulk;
+                s.matches = None;
+            }))
             .child(button(
                 "backups",
                 format!("Backups  ·  {}", h.repo.backups.len()),
@@ -142,11 +147,9 @@ impl Knife {
                 },
             ))
             .child(
-                button("discard", "Discard", cx, |s, _, _| {
-                    s.panel = Panel::Discard
-                })
-                .ghost()
-                .disabled(self.drafts.is_empty()),
+                button("discard", "Discard", cx, |s, _, _| s.panel = Panel::Discard)
+                    .ghost()
+                    .disabled(self.drafts.is_empty()),
             )
             .child(
                 button(
@@ -278,10 +281,7 @@ impl Knife {
                             s.more(false, w, cx)
                         }))
                         .child(
-                            button("all", "Load all", cx, |s, w, cx| {
-                                s.more(true, w, cx)
-                            })
-                            .ghost(),
+                            button("all", "Load all", cx, |s, w, cx| s.more(true, w, cx)).ghost(),
                         ),
                 )
             })
@@ -303,16 +303,11 @@ impl Knife {
                     .child(muted(c.short().to_string()).text_color(rgb(MINT)))
                     .child(fill())
                     .child(
-                        button(
-                            "reset",
-                            "Reset fields",
-                            cx,
-                            |s, w, cx| {
-                                s.drafts
-                                    .remove(&s.history.as_ref().unwrap().rows[s.selected].hash);
-                                s.select(s.selected, w, cx)
-                            },
-                        )
+                        button("reset", "Reset fields", cx, |s, w, cx| {
+                            s.drafts
+                                .remove(&s.history.as_ref().unwrap().rows[s.selected].hash);
+                            s.select(s.selected, w, cx)
+                        })
                         .ghost()
                         .disabled(!self.drafts.contains_key(&c.hash)),
                     ),
@@ -336,6 +331,59 @@ impl Knife {
                 d.child(
                     muted("This commit is signed. You can sign it again during review.")
                         .text_color(rgb(GOLD)),
+                )
+            })
+    }
+    fn bulk_panel(&self, h: &History, cx: &Context<Self>) -> Div {
+        column()
+            .gap_3()
+            .child(title("Find and replace"))
+            .child(muted(format!(
+                "Search includes {} loaded commits and your pending edits.",
+                h.rows.len()
+            )))
+            .child(Input::new(&self.find))
+            .child(Input::new(&self.replace))
+            .child(check(
+                "regex",
+                "Regular expression",
+                self.regex,
+                cx,
+                |s, v| s.regex = v,
+            ))
+            .child(check("case", "Match case", self.case, cx, |s, v| {
+                s.case = v
+            }))
+            .child(muted("Fields to search"))
+            .children([0, 1, 2, 4, 5].map(|i| {
+                check(("field", i), LABELS[i], self.fields[i], cx, move |s, v| {
+                    s.fields[i] = v
+                })
+            }))
+            .child(
+                row().child(button("scan", "Count", cx, Self::scan)).child(
+                    button("stage", "Add to edits", cx, |s, w, cx| {
+                        if let Some(m) = s.matches.take() {
+                            s.drafts = m.drafts;
+                            s.select(s.selected, w, cx);
+                            s.say(
+                                format!("Pending replacements: {}", m.replacements),
+                                false,
+                                cx,
+                            )
+                        }
+                    })
+                    .primary()
+                    .disabled(self.matches.as_ref().is_none_or(|m| m.commits == 0)),
+                ),
+            )
+            .when_some(self.matches.as_ref(), |d, m| {
+                d.child(
+                    muted(format!(
+                        "Replacements: {} · Commits: {}",
+                        m.replacements, m.commits
+                    ))
+                    .text_color(rgb(MINT)),
                 )
             })
     }
@@ -392,10 +440,8 @@ impl Knife {
                         )
                         .child(muted(format!("{} / {}", self.review_page + 1, pages)))
                         .child(
-                            button("next-change", "Next", cx, |s, _, _| {
-                                s.review_page += 1
-                            })
-                            .disabled(self.review_page + 1 >= pages),
+                            button("next-change", "Next", cx, |s, _, _| s.review_page += 1)
+                                .disabled(self.review_page + 1 >= pages),
                         ),
                 )
             })
@@ -435,6 +481,7 @@ impl Knife {
     fn panel(&self, h: &History, cx: &Context<Self>) -> AnyElement {
         let body = match self.panel {
             Panel::Edit => self.editor_panel(h, cx),
+            Panel::Bulk => self.bulk_panel(h, cx),
             Panel::Review => self.review_panel(h, cx),
             Panel::Branches => {
                 let branches = h.repo.branches.iter().enumerate().map(|(i, b)| {
@@ -454,12 +501,9 @@ impl Knife {
                     let info = column()
                         .child(b.time.clone())
                         .child(muted(b.target[..8].to_string()));
-                    let restore = button(
-                        ("restore", i),
-                        "Restore…",
-                        cx,
-                        move |s, _, _| s.panel = Panel::Restore(i),
-                    );
+                    let restore = button(("restore", i), "Restore…", cx, move |s, _, _| {
+                        s.panel = Panel::Restore(i)
+                    });
                     row().child(info).child(fill()).child(restore)
                 });
                 column()
@@ -486,26 +530,15 @@ impl Knife {
                     ))
                     .child(warning)
                     .child(
-                        button(
-                            "restore-confirm",
-                            "Back up and restore",
-                            cx,
-                            Self::write,
-                        )
-                        .primary(),
+                        button("restore-confirm", "Back up and restore", cx, Self::write).primary(),
                     )
             }
             Panel::Discard => {
-                let reset = button(
-                    "confirm-discard",
-                    "Discard edits",
-                    cx,
-                    |s, w, cx| {
-                        s.drafts.clear();
-                        s.select(s.selected, w, cx);
-                        s.say("Edits discarded", false, cx)
-                    },
-                );
+                let reset = button("confirm-discard", "Discard edits", cx, |s, w, cx| {
+                    s.drafts.clear();
+                    s.select(s.selected, w, cx);
+                    s.say("Edits discarded", false, cx)
+                });
                 column()
                     .gap_3()
                     .child(title("Discard all edits?"))

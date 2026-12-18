@@ -1,6 +1,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod view;
-use git_knife::{Drafts, History, Outcome, Plan, Repository, Result};
+use git_knife::{
+    Drafts, History, Outcome, Plan, Repository, Result,
+    bulk::{Matches, Search},
+};
 use gpui::*;
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -46,6 +49,7 @@ impl Preferences {
 enum Panel {
     Edit,
     Branches,
+    Bulk,
     Backups,
     Restore(usize),
     Review,
@@ -59,8 +63,14 @@ struct Knife {
     selected: usize,
     editor: Vec<Entity<InputState>>,
     watch: Vec<Subscription>,
+    find: Entity<InputState>,
+    replace: Entity<InputState>,
+    regex: bool,
+    case: bool,
+    fields: [bool; 7],
     preview: Option<Arc<Plan>>,
     review_page: usize,
+    matches: Option<Matches>,
     prefs: Preferences,
     status: String,
     error: bool,
@@ -86,12 +96,23 @@ impl Knife {
     fn new(w: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut input = |hint: &'static str| cx.new(|cx| InputState::new(w, cx).placeholder(hint));
         let path = input("Local repository path");
+        let find = input("Find");
+        let replace = input("Replace with");
         cx.subscribe_in(&path, w, |s, p, event, w, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 s.open(p.read(cx).value().to_string(), None, false, w, cx)
             }
         })
         .detach();
+        for field in [&find, &replace] {
+            cx.subscribe(field, |s, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    s.matches = None;
+                    cx.notify()
+                }
+            })
+            .detach();
+        }
         Self {
             path,
             history: None,
@@ -100,8 +121,14 @@ impl Knife {
             selected: 0,
             editor: vec![],
             watch: vec![],
+            find,
+            replace,
+            regex: false,
+            case: true,
+            fields: [true, false, false, false, false, false, false],
             preview: None,
             review_page: 0,
+            matches: None,
             prefs: Preferences::load(),
             status: "Select a folder or enter a path".into(),
             error: false,
@@ -172,7 +199,11 @@ impl Knife {
                     }
                 }
                 Ok(Ok(None)) => (),
-                _ => s.say("Cannot open the folder dialog. Enter the path manually.", true, cx),
+                _ => s.say(
+                    "Cannot open the folder dialog. Enter the path manually.",
+                    true,
+                    cx,
+                ),
             });
         })
         .detach();
@@ -210,6 +241,7 @@ impl Knife {
             .update(cx, |p, cx| p.set_value(h.repo.path.clone(), w, cx));
         self.history = Some(Arc::new(h));
         self.drafts.clear();
+        self.matches = None;
         self.preview = None;
         self.scroll = UniformListScrollHandle::new();
         self.select(0, w, cx);
@@ -225,6 +257,7 @@ impl Knife {
         self.panel = Panel::Edit;
         self.selected = i;
         self.preview = None;
+        self.matches = None;
         self.editor.clear();
         self.watch.clear();
         let fields = self.drafts.get(&row.hash).unwrap_or(&row.fields);
@@ -253,6 +286,7 @@ impl Knife {
                         s.drafts.remove(&c.hash);
                     }
                     s.preview = None;
+                    s.matches = None;
                     cx.notify();
                 }));
             self.editor.push(input);
@@ -277,8 +311,37 @@ impl Knife {
                 Ok(next)
             },
             |s, h, _, cx| {
+                s.matches = None;
                 s.say(format!("Commits loaded: {}", h.rows.len()), false, cx);
                 s.history = Some(Arc::new(h))
+            },
+            w,
+            cx,
+        )
+    }
+    fn scan(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(h) = self.history.clone() else {
+            return;
+        };
+        self.matches = None;
+        let spec = Search {
+            find: self.find.read(cx).value().to_string(),
+            replace: self.replace.read(cx).value().to_string(),
+            fields: self.fields,
+            regex: self.regex,
+            case_sensitive: self.case,
+        };
+        let drafts = self.drafts.clone();
+        self.job(
+            "Searching…",
+            move || spec.run(&h, drafts),
+            |s, m, _, cx| {
+                s.say(
+                    format!("Replacements: {} · Commits: {}", m.replacements, m.commits),
+                    false,
+                    cx,
+                );
+                s.matches = Some(m);
             },
             w,
             cx,
@@ -333,6 +396,7 @@ impl Knife {
             |s, (out, h), w, cx| {
                 s.drafts.clear();
                 s.preview = None;
+                s.matches = None;
                 match h {
                     Ok(h) => {
                         s.install(h, w, cx);
