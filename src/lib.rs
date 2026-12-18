@@ -3,7 +3,7 @@ pub mod bulk;
 mod commit;
 mod git;
 mod rewrite;
-pub use commit::{Commit, Fields, LABELS};
+pub use commit::{Commit, Edit, Fields, LABELS};
 pub use rewrite::{Change, Outcome, Plan};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -140,5 +140,22 @@ impl History {
             self.more = more;
         }
         Ok(())
+    }
+    pub fn drafts(&self, edits: Vec<Edit>) -> Result<Drafts> {
+        let index: std::collections::HashMap<_, _> =
+            self.rows.iter().map(|c| (&c.hash, &c.fields)).collect();
+        let mut drafts = Drafts::new();
+        for edit in edits {
+            let original = index
+                .get(&edit.hash)
+                .ok_or_else(|| format!("Commit not found: {}", edit.hash))?;
+            if drafts
+                .insert(edit.hash.clone(), edit.overlay(original))
+                .is_some()
+            {
+                return Err("Duplicate commit hash in the request".into());
+            }
+        }
+        Ok(drafts)
     }
 }

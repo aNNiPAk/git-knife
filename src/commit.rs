@@ -1,5 +1,6 @@
 use crate::{Result, git};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
+use serde::Deserialize;
 
 pub const LABELS: [&str; 7] = [
     "Message",
@@ -11,6 +12,39 @@ pub const LABELS: [&str; 7] = [
     "Committer date",
 ];
 pub type Fields = [String; 7];
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Edit {
+    pub hash: String,
+    pub message: Option<String>,
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+    pub author_date: Option<String>,
+    pub committer_name: Option<String>,
+    pub committer_email: Option<String>,
+    pub committer_date: Option<String>,
+}
+impl Edit {
+    pub fn overlay(self, original: &Fields) -> Fields {
+        let mut next = original.clone();
+        let fields = [
+            self.message,
+            self.author_name,
+            self.author_email,
+            self.author_date,
+            self.committer_name,
+            self.committer_email,
+            self.committer_date,
+        ];
+        for (slot, value) in next.iter_mut().zip(fields) {
+            if let Some(value) = value {
+                *slot = value
+            }
+        }
+        next
+    }
+}
 
 #[derive(Debug)]
 pub struct Commit {
@@ -55,9 +89,7 @@ impl Commit {
         let mut headers: Vec<String> = vec![];
         for line in header.split('\n') {
             if line.starts_with(' ') {
-                let last = headers
-                    .last_mut()
-                    .ok_or("Unexpected header continuation")?;
+                let last = headers.last_mut().ok_or("Unexpected header continuation")?;
                 last.push('\n');
                 last.push_str(line);
             } else {
@@ -121,10 +153,7 @@ impl Commit {
     }
     fn person(&self, f: &Fields, i: usize, old: &str) -> Result<String> {
         let time = if f[i + 2] == self.fields[i + 2] {
-            old.rsplit_once("> ")
-                .ok_or("Invalid date")?
-                .1
-                .to_owned()
+            old.rsplit_once("> ").ok_or("Invalid date")?.1.to_owned()
         } else {
             stamp(&f[i + 2])?
         };
@@ -177,7 +206,9 @@ impl Commit {
         let raw = git::run(path, &["cat-file", "commit", &id], &[], None)?;
         let signed = Self::parse(&id, &raw)?;
         if !signed.signed || signed.headers != header || signed.fields[0] != f[0] {
-            return Err("Git changed the metadata during signing. The branch has not changed.".into());
+            return Err(
+                "Git changed the metadata during signing. The branch has not changed.".into(),
+            );
         }
         Ok(id)
     }
@@ -197,7 +228,9 @@ pub(crate) fn batch(path: &str, ids: &[&str]) -> Result<Vec<Commit>> {
     let mut rest = output.as_str();
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
-        let (header, data) = rest.split_once('\n').ok_or("Incomplete response from Git")?;
+        let (header, data) = rest
+            .split_once('\n')
+            .ok_or("Incomplete response from Git")?;
         let len = header
             .strip_prefix(&format!("{id} commit "))
             .and_then(|s| s.parse::<usize>().ok())

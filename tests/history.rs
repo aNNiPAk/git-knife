@@ -241,6 +241,39 @@ fn ssh_signatures_can_be_replaced_or_removed() {
 }
 
 #[test]
+fn json_runner_requires_reviewed_tip_and_does_not_change_other_fields() {
+    let r = Repo::new();
+    let tip = r.view().repo.tip;
+    let request = serde_json::json!({"path":r.path(),"branch":"main","edits":[{"hash":tip,"committerName":"Editor"}]});
+    let run = |args: &[&str]| {
+        let mut p = Command::new(env!("CARGO_BIN_EXE_bulk_rewrite"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        p.stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        p.wait_with_output().unwrap()
+    };
+    let preview = run(&[]);
+    let v: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(v["tip"], tip);
+    assert_eq!(v["preview"]["changes"][0]["after"], "Editor");
+    assert!(!run(&["--apply", "bogus"]).status.success());
+    assert_eq!(r.view().repo.tip, tip);
+    let result = run(&["--apply", &tip]);
+    assert!(result.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(v["newHead"], r.view().repo.tip);
+    assert_eq!(r.git(&["log", "-1", "--format=%an %cn"]), "Alice Editor");
+}
+
+#[test]
 fn backup_for_branch_with_slash_is_scoped_and_checked() {
     let r = Repo::new();
     r.git(&["branch", "topic/a"]);
