@@ -2,11 +2,18 @@
 name = "git-knife"
 edition = "2024"
 version = "0.4.0-alpha.1"
+default-run = "git-knife"
 publish = false
 
 [features]
 ui-tests = ["desktop", "gpui/test-support"]
+default = ["desktop"]
 desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:dirs"]
+
+[[bin]]
+name = "git-knife"
+path = "src/main.rs"
+required-features = ["desktop"]
 
 [dependencies]
 dirs = { version = "6", optional = true }
