@@ -13,6 +13,7 @@ const EDGE: u32 = 0x2a333f;
 const INK: u32 = 0xe6edf4;
 const MUTED: u32 = 0x9caec2;
 const MINT: u32 = 0x70e2bf;
+const GOLD: u32 = 0xffc777;
 
 fn row() -> Div {
     div().flex().items_center().gap_2()
@@ -106,6 +107,13 @@ impl Knife {
                 .ghost(),
             )
             .child(fill())
+            .child(
+                button("discard", "Discard", cx, |s, _, _| {
+                    s.panel = Panel::Discard
+                })
+                .ghost()
+                .disabled(self.drafts.is_empty()),
+            )
     }
     fn list(&self, h: &History, cx: &Context<Self>) -> Div {
         let list = uniform_list(
@@ -116,9 +124,16 @@ impl Knife {
                 range
                     .map(|i| {
                         let c = &h.rows[i];
-                        let f = &c.fields;
+                        let staged = s.drafts.get(&c.hash);
+                        let f = staged.unwrap_or(&c.fields);
                         let active = i == s.selected;
-                        let marker = if active { MINT } else { EDGE };
+                        let marker = if staged.is_some() {
+                            GOLD
+                        } else if active {
+                            MINT
+                        } else {
+                            EDGE
+                        };
                         let subject = f[0]
                             .lines()
                             .next()
@@ -163,6 +178,11 @@ impl Knife {
                                                         d.child(
                                                             muted("Merge")
                                                                 .text_color(rgb(0xb7a6fa)),
+                                                        )
+                                                    })
+                                                    .when(staged.is_some(), |d| {
+                                                        d.child(
+                                                            muted("Edited").text_color(rgb(GOLD)),
                                                         )
                                                     }),
                                             )
@@ -222,21 +242,36 @@ impl Knife {
                 )
             })
     }
-    fn editor_panel(&self, h: &History, _cx: &Context<Self>) -> Div {
+    fn editor_panel(&self, h: &History, cx: &Context<Self>) -> Div {
         let c = &h.rows[self.selected];
         let field = |i: usize| {
             column()
                 .gap_1()
                 .flex_shrink_0()
                 .child(muted(LABELS[i]))
-                .child(Input::new(&self.editor[i]).disabled(true))
+                .child(Input::new(&self.editor[i]))
         };
         column()
             .gap_3()
             .child(
                 row()
                     .child(title("Metadata"))
-                    .child(muted(c.short().to_string()).text_color(rgb(MINT))),
+                    .child(muted(c.short().to_string()).text_color(rgb(MINT)))
+                    .child(fill())
+                    .child(
+                        button(
+                            "reset",
+                            "Reset fields",
+                            cx,
+                            |s, w, cx| {
+                                s.drafts
+                                    .remove(&s.history.as_ref().unwrap().rows[s.selected].hash);
+                                s.select(s.selected, w, cx)
+                            },
+                        )
+                        .ghost()
+                        .disabled(!self.drafts.contains_key(&c.hash)),
+                    ),
             )
             .child(field(0))
             .children([1, 4].map(|i| {
@@ -269,6 +304,23 @@ impl Knife {
                     .gap_2()
                     .child(title("Local branches"))
                     .children(branches)
+            }
+            Panel::Discard => {
+                let reset = button(
+                    "confirm-discard",
+                    "Discard edits",
+                    cx,
+                    |s, w, cx| {
+                        s.drafts.clear();
+                        s.select(s.selected, w, cx);
+                        s.say("Edits discarded", false, cx)
+                    },
+                );
+                column()
+                    .gap_3()
+                    .child(title("Discard all edits?"))
+                    .child("You will lose all unsaved edits.")
+                    .child(reset.danger())
             }
         };
         column()
@@ -329,7 +381,9 @@ impl Render for Knife {
                         .font_weight(FontWeight::BOLD)
                         .child("Commit history"),
                 )
-                .child(muted("Select a folder to view the history."))
+                .child(muted(
+                    "Open a repository to edit commit messages, dates, or authors.",
+                ))
                 .child(button("choose", "Select folder", cx, Self::browse).primary())
         };
         column()

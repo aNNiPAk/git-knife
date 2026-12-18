@@ -1,6 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod view;
-use git_knife::{History, Repository, Result};
+use git_knife::{Drafts, History, Repository, Result};
 use gpui::*;
 use gpui_component::{
     Root, Theme, ThemeMode,
@@ -12,13 +12,16 @@ use std::sync::Arc;
 enum Panel {
     Edit,
     Branches,
+    Discard,
 }
 struct Knife {
     path: Entity<InputState>,
     history: Option<Arc<History>>,
+    drafts: Drafts,
     panel: Panel,
     selected: usize,
     editor: Vec<Entity<InputState>>,
+    watch: Vec<Subscription>,
     status: String,
     error: bool,
     busy: bool,
@@ -38,9 +41,11 @@ impl Knife {
         Self {
             path,
             history: None,
+            drafts: Drafts::new(),
             panel: Panel::Edit,
             selected: 0,
             editor: vec![],
+            watch: vec![],
             status: "Select a folder or enter a path".into(),
             error: false,
             busy: false,
@@ -81,8 +86,15 @@ impl Knife {
         })
         .detach();
     }
-    fn can_leave(&mut self, _cx: &mut Context<Self>) -> bool {
-        !self.busy
+    fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.busy {
+            return false;
+        }
+        if self.drafts.is_empty() {
+            return true;
+        }
+        self.say("Apply or discard your edits first.", true, cx);
+        false
     }
     fn browse(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.can_leave(cx) {
@@ -140,8 +152,10 @@ impl Knife {
         self.path
             .update(cx, |p, cx| p.set_value(h.repo.path.clone(), w, cx));
         self.history = Some(Arc::new(h));
+        self.drafts.clear();
         self.scroll = UniformListScrollHandle::new();
         self.select(0, w, cx);
+        self.say("Edits stay in memory until you confirm them", false, cx);
     }
     fn select(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
@@ -153,7 +167,9 @@ impl Knife {
         self.panel = Panel::Edit;
         self.selected = i;
         self.editor.clear();
-        for (k, v) in row.fields.iter().enumerate() {
+        self.watch.clear();
+        let fields = self.drafts.get(&row.hash).unwrap_or(&row.fields);
+        for (k, v) in fields.iter().enumerate() {
             let input = cx.new(|cx| {
                 let state = InputState::new(w, cx);
                 let state = if k == 0 {
@@ -163,6 +179,22 @@ impl Knife {
                 };
                 state.default_value(v.clone())
             });
+            self.watch
+                .push(cx.subscribe(&input, move |s, input, event, cx| {
+                    if !matches!(event, InputEvent::Change) || s.busy || s.panel != Panel::Edit {
+                        return;
+                    }
+                    let c = &s.history.as_ref().unwrap().rows[i];
+                    let draft = s
+                        .drafts
+                        .entry(c.hash.clone())
+                        .or_insert_with(|| c.fields.clone());
+                    draft[k] = input.read(cx).value().to_string();
+                    if *draft == c.fields {
+                        s.drafts.remove(&c.hash);
+                    }
+                    cx.notify();
+                }));
             self.editor.push(input);
         }
         cx.notify();
@@ -221,6 +253,33 @@ fn main() {
                         let mut s = Knife::new(w, cx);
                         s.open(".".into(), None, true, w, cx);
                         s
+                    });
+                    let guard = view.downgrade();
+                    w.on_window_should_close(cx, move |w, cx| {
+                        let Some(entity) = guard.upgrade() else {
+                            return true;
+                        };
+                        let state = entity.read(cx);
+                        if state.busy {
+                            return false;
+                        }
+                        if state.drafts.is_empty() {
+                            return true;
+                        }
+                        let answer = w.prompt(
+                            PromptLevel::Warning,
+                            "Close the window and discard your edits?",
+                            None,
+                            &["Keep editing", "Close"],
+                            cx,
+                        );
+                        w.spawn(cx, async move |cx| {
+                            if let Ok(1) = answer.await {
+                                let _ = cx.update(|w, _| w.remove_window());
+                            }
+                        })
+                        .detach();
+                        false
                     });
                     cx.new(|cx| Root::new(view, w, cx))
                 },
