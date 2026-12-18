@@ -1,0 +1,37 @@
+[package]
+name = "git-knife"
+edition = "2024"
+version = "0.4.0-alpha.1"
+default-run = "git-knife"
+publish = false
+
+[features]
+ui-tests = ["desktop", "gpui/test-support"]
+default = ["desktop"]
+desktop = ["dep:gpui", "dep:gpui-component", "dep:gpui-component-assets", "dep:dirs"]
+
+[[bin]]
+name = "git-knife"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+dirs = { version = "6", optional = true }
+# xattr 0.2.3 still uses ENOATTR, removed on Linux in libc 0.2.190.
+libc = "=0.2.189"
+gpui = { version = "=0.2.2", optional = true }
+gpui-component = { version = "=0.5.1", optional = true }
+gpui-component-assets = { version = "=0.5.1", optional = true }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

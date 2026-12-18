@@ -1,69 +1,138 @@
-name: release
+name: Release
 
-# Build native installers for macOS, Linux, and Windows and attach them to a
-# GitHub Release. Triggers on pushing a version tag (e.g. `git tag v0.1.0 &&
-# git push origin v0.1.0`), or run manually from the Actions tab.
 on:
   push:
-    tags:
-      - "v*"
-  workflow_dispatch:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    permissions:
-      contents: write
+  build:
+    if: github.event.deleted == false
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest # Apple silicon + Intel (universal)
-            args: "--target universal-apple-darwin"
-          - platform: ubuntu-22.04
-            args: ""
-          - platform: windows-latest
-            args: ""
-
-    runs-on: ${{ matrix.platform }}
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: windows-2025
+            platform: windows-x86_64
+          - os: macos-15
+            platform: macos-arm64
+          - os: macos-15-intel
+            platform: macos-x86_64
+    env:
+      PACKAGE: git-knife-${{ github.ref_name }}-${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check the tag format
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?$ ]]; then
+            echo "::error::Expected a tag such as v1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            libxdo-dev
+          sudo apt-get install -y build-essential pkg-config libssl-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libwayland-dev \
+            libfontconfig1-dev libvulkan-dev openssh-client
 
-      # Version comes from the "packageManager" field in package.json.
-      - uses: pnpm/action-setup@v4
+      - name: Check the Metal compiler for GPUI
+        if: runner.os == 'macOS'
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+            xcrun -sdk macosx metal --version
+          fi
 
-      - uses: actions/setup-node@v4
+      - name: Find the shader compiler in the Windows SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw "Cannot find fxc.exe in the Windows SDK" }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+
+      - run: rustup toolchain install stable --profile minimal
+      - name: Run Git and GPUI tests
+        if: runner.os == 'Linux'
+        run: cargo +stable test --locked --features ui-tests
+      - name: Build the desktop app and command-line tool
+        run: cargo +stable build --release --locked --bins
+
+      - name: Package for Linux or macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "dist/$PACKAGE"
+          cp target/release/git-knife target/release/bulk_rewrite README.md "dist/$PACKAGE/"
+          tar -czf "dist/$PACKAGE.tar.gz" -C dist "$PACKAGE"
+
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist
+          Compress-Archive -Path target/release/git-knife.exe, target/release/bulk_rewrite.exe, README.md -DestinationPath "dist/$env:PACKAGE.zip"
+
+      - uses: actions/upload-artifact@v7
         with:
-          node-version: 24
-          cache: pnpm
+          name: package-${{ matrix.platform }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
 
-      - uses: dtolnay/rust-toolchain@stable
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          pattern: package-*
+          merge-multiple: true
+          path: dist
 
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
+      - name: Check the archives and calculate SHA-256 checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          base="git-knife-$GITHUB_REF_NAME"
+          files=("$base-linux-x86_64.tar.gz" "$base-macos-arm64.tar.gz"
+                 "$base-macos-x86_64.tar.gz" "$base-windows-x86_64.zip")
+          for file in "${files[@]}"; do
+            test -s "$file" || { echo "::error::Missing file $file"; exit 1; }
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
 
-      - run: pnpm install
-
-      - uses: tauri-apps/tauri-action@v0
+      - name: Create the GitHub release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "git-knife ${{ github.ref_name }}"
-          releaseBody: "See the assets below to download and install."
-          releaseDraft: true
-          prerelease: false
-          args: ${{ matrix.args }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "git-knife $GITHUB_REF_NAME" --generate-notes "${flags[@]}"
