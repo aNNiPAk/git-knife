@@ -1,0 +1,23 @@
+name: Native checks
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libfontconfig1-dev libvulkan-dev openssh-client
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --locked
+      - if: runner.os == 'Linux'
+        run: cargo +stable test --features ui-tests --locked
