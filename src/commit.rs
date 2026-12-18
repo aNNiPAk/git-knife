@@ -130,7 +130,13 @@ impl Commit {
         };
         Ok(format!("{} <{}> {}", f[i], f[i + 1], time))
     }
-    pub(crate) fn rebuild(&self, path: &str, f: &Fields, parents: &[String]) -> Result<String> {
+    pub(crate) fn rebuild(
+        &self,
+        path: &str,
+        f: &Fields,
+        parents: &[String],
+        sign: bool,
+    ) -> Result<String> {
         let mut iter = parents.iter();
         let mut header = Vec::new();
         for line in &self.headers {
@@ -144,15 +150,36 @@ impl Commit {
             });
         }
         let expected = format!("{}\n\n{}", header.join("\n"), f[0]);
-        // Preserve uncommon headers and the exact message, including absence of a final LF.
-        Ok(git::run(
-            path,
-            &["hash-object", "-t", "commit", "-w", "--stdin"],
-            &[],
-            Some(&expected),
-        )?
-        .trim()
-        .to_owned())
+        if !sign {
+            // Preserve uncommon headers and the exact message, including absence of a final LF.
+            return Ok(git::run(
+                path,
+                &["hash-object", "-t", "commit", "-w", "--stdin"],
+                &[],
+                Some(&expected),
+            )?
+            .trim()
+            .to_owned());
+        }
+        let mut args = vec!["commit-tree", "-S", &self.tree];
+        for parent in parents {
+            args.extend(["-p", parent.as_str()]);
+        }
+        let env = [
+            ("GIT_AUTHOR_NAME", f[1].as_str()),
+            ("GIT_AUTHOR_EMAIL", &f[2]),
+            ("GIT_AUTHOR_DATE", &f[3]),
+            ("GIT_COMMITTER_NAME", &f[4]),
+            ("GIT_COMMITTER_EMAIL", &f[5]),
+            ("GIT_COMMITTER_DATE", &f[6]),
+        ];
+        let id = git::run(path, &args, &env, Some(&f[0]))?.trim().to_owned();
+        let raw = git::run(path, &["cat-file", "commit", &id], &[], None)?;
+        let signed = Self::parse(&id, &raw)?;
+        if !signed.signed || signed.headers != header || signed.fields[0] != f[0] {
+            return Err("Git changed the metadata during signing. The branch has not changed.".into());
+        }
+        Ok(id)
     }
 }
 

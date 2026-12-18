@@ -31,6 +31,7 @@ pub struct Outcome {
     pub new_head: String,
     pub backup_ref: String,
     pub rewritten_count: usize,
+    pub warning: Option<String>,
 }
 
 impl History {
@@ -87,7 +88,9 @@ impl Repository {
     }
     fn check_tip(&self) -> Result<()> {
         if git::read(&self.path, &["rev-parse", "--verify", &self.branch_ref()])? != self.tip {
-            return Err("The branch changed. Refresh the history and review your edits again.".into());
+            return Err(
+                "The branch changed. Refresh the history and review your edits again.".into(),
+            );
         }
         Ok(())
     }
@@ -161,6 +164,7 @@ impl Repository {
             new_head: new.to_owned(),
             backup_ref,
             rewritten_count: count,
+            warning: None,
         })
     }
     pub fn restore(&self, index: usize) -> Result<Outcome> {
@@ -170,7 +174,7 @@ impl Repository {
     }
 }
 impl Plan {
-    pub fn apply(&self) -> Result<Outcome> {
+    pub fn apply(&self, note: bool, resign: bool) -> Result<Outcome> {
         self.repo.check_tip()?;
         let mut map = HashMap::<String, String>::new();
         let mut new_ids = HashSet::new();
@@ -180,15 +184,36 @@ impl Plan {
                 .iter()
                 .map(|id| map.get(id).unwrap_or(id).clone())
                 .collect();
-            let id = c.rebuild(&self.repo.path, fields, &parents)?;
+            let id = c.rebuild(&self.repo.path, fields, &parents, resign && c.signed)?;
             if !new_ids.insert(id.clone())
                 || parents.iter().collect::<HashSet<_>>().len() != parents.len()
             {
-                return Err("These edits would combine distinct commits. The branch has not changed.".into());
+                return Err(
+                    "These edits would combine distinct commits. The branch has not changed."
+                        .into(),
+                );
             }
             map.insert(c.hash.clone(), id);
         }
         let new = map.get(&self.repo.tip).ok_or("Branch tip not found")?;
-        self.repo.move_tip(new, self.steps.len(), None)
+        let mut outcome = self.repo.move_tip(new, self.steps.len(), None)?;
+        if note
+            && let Err(e) = git::read(
+                &self.repo.path,
+                &[
+                    "notes",
+                    "--ref=refs/notes/git-knife",
+                    "add",
+                    "-m",
+                    &format!("git-knife · {} commits", self.steps.len()),
+                    new,
+                ],
+            )
+        {
+            outcome.warning = Some(format!(
+                "Git updated the branch but could not add the note: {e}"
+            ));
+        }
+        Ok(outcome)
     }
 }

@@ -71,7 +71,8 @@ fn dirty_tree_and_index_survive_rewrite_and_restore() {
     let p = h.preview(&change(&h, 1)).unwrap();
     assert_eq!(p.rewritten_count, 2);
     assert_eq!(p.changes.len(), 2);
-    let result = p.apply().unwrap();
+    let result = p.apply(true, false).unwrap();
+    assert!(result.warning.is_none());
     assert_eq!(r.git(&["rev-parse", &result.backup_ref]), h.repo.tip);
     assert_eq!(
         r.git(&["log", "-1", "--format=%an %aI", "HEAD^"]),
@@ -105,7 +106,7 @@ fn merge_keeps_parent_order_side_branch_and_unaffected_commits() {
     let p = h.preview(&change(&h, i)).unwrap();
     assert_eq!(p.rewritten_count, 2);
     assert_eq!(p.published, Some(2));
-    p.apply().unwrap();
+    p.apply(false, false).unwrap();
     assert_eq!(r.git(&["rev-parse", "HEAD"]), side);
     assert_eq!(r.git(&["rev-parse", "main^1"]), left);
     assert_ne!(r.git(&["rev-parse", "main^2"]), side);
@@ -116,8 +117,8 @@ fn stale_preview_and_changed_tree_restore_are_rejected() {
     let r = Repo::new();
     let h = r.view();
     let p = h.preview(&change(&h, 0)).unwrap();
-    p.apply().unwrap();
-    assert!(p.apply().is_err());
+    p.apply(false, false).unwrap();
+    assert!(p.apply(false, false).is_err());
     r.commit("file", "new");
     let current = r.view();
     assert!(current.repo.restore(0).is_err());
@@ -134,7 +135,10 @@ fn exact_message_bytes_and_unusual_headers() {
     r.git(&["update-ref", "refs/heads/main", &id]);
     let h = r.view();
     assert_eq!(h.rows[0].fields[0], message);
-    h.preview(&change(&h, 0)).unwrap().apply().unwrap();
+    h.preview(&change(&h, 0))
+        .unwrap()
+        .apply(false, false)
+        .unwrap();
     assert_eq!(r.view().rows[0].fields[0], message);
     assert!(
         r.git(&["cat-file", "commit", "HEAD"])
@@ -178,12 +182,43 @@ fn history_beyond_200_and_large_duplex_batch() {
     h.load_all().unwrap();
     assert_eq!(h.rows.len(), 1502);
     assert_eq!(h.preview(&change(&h, 1501)).unwrap().rewritten_count, 1502);
-    h.preview(&change(&h, 200)).unwrap().apply().unwrap();
+    h.preview(&change(&h, 200))
+        .unwrap()
+        .apply(false, false)
+        .unwrap();
     assert_eq!(
         r.git(&["log", "-1", "--format=%an", "HEAD~200"]),
         "New Author"
     );
 }
+#[test]
+fn ssh_signatures_can_be_replaced_or_removed() {
+    let r = Repo::new();
+    let key = r.0.path().join("testkey");
+    assert!(
+        Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success()
+    );
+    r.git(&["config", "gpg.format", "ssh"]);
+    r.git(&["config", "user.signingkey", key.to_str().unwrap()]);
+    r.git(&["commit", "--allow-empty", "-S", "-m", "signed"]);
+    let h = r.view();
+    let p = h.preview(&change(&h, 1)).unwrap();
+    assert_eq!(p.signed, 1);
+    p.apply(false, true).unwrap();
+    let next = r.view();
+    assert!(next.rows[0].signed);
+    next.preview(&change(&next, 0))
+        .unwrap()
+        .apply(false, false)
+        .unwrap();
+    assert!(!r.view().rows[0].signed);
+}
+
 #[test]
 fn backup_for_branch_with_slash_is_scoped_and_checked() {
     let r = Repo::new();
@@ -192,7 +227,11 @@ fn backup_for_branch_with_slash_is_scoped_and_checked() {
         .unwrap()
         .history()
         .unwrap();
-    let applied = h.preview(&change(&h, 0)).unwrap().apply().unwrap();
+    let applied = h
+        .preview(&change(&h, 0))
+        .unwrap()
+        .apply(false, false)
+        .unwrap();
     assert!(r.view().repo.backups.is_empty());
     let repo = Repository::open(r.path(), Some("topic/a")).unwrap();
     assert_eq!(repo.backups.len(), 1);
@@ -218,7 +257,7 @@ fn merge_itself_can_be_edited_and_parents_do_not_move() {
         .preview(&Drafts::from([(h.repo.tip.clone(), fields)]))
         .unwrap();
     assert_eq!(p.rewritten_count, 1);
-    p.apply().unwrap();
+    p.apply(false, false).unwrap();
     assert_eq!(r.view().rows[0].parents, h.rows[0].parents);
     assert_eq!(r.view().rows[0].fields[0], "new merge\n");
 }
