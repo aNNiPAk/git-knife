@@ -4,6 +4,7 @@ use gpui::prelude::FluentBuilder;
 use gpui_component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     input::Input,
 };
 
@@ -47,6 +48,29 @@ fn button(
                 action(s, w, cx);
                 cx.notify()
             }
+        }))
+}
+fn check(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    value: bool,
+    cx: &Context<Knife>,
+    toggle: impl Fn(&mut Knife, bool) + 'static,
+) -> Checkbox {
+    Checkbox::new(id)
+        .label(label)
+        .checked(value)
+        .on_click(cx.listener(move |s, v: &bool, _, cx| {
+            if s.busy {
+                return;
+            }
+            toggle(s, *v);
+            if s.panel == Panel::Review
+                && let Err(e) = s.prefs.save()
+            {
+                s.say(e, true, cx)
+            }
+            cx.notify();
         }))
 }
 impl Knife {
@@ -112,6 +136,16 @@ impl Knife {
                     s.panel = Panel::Discard
                 })
                 .ghost()
+                .disabled(self.drafts.is_empty()),
+            )
+            .child(
+                button(
+                    "preview",
+                    format!("Review  ·  {}", self.drafts.len()),
+                    cx,
+                    Self::review,
+                )
+                .primary()
                 .disabled(self.drafts.is_empty()),
             )
     }
@@ -288,10 +322,110 @@ impl Knife {
             .child(muted(
                 "Date and time with time zone · 2026-03-01T10:00:00+03:00",
             ))
+            .when(c.signed, |d| {
+                d.child(
+                    muted("This commit is signed. You can sign it again during review.")
+                        .text_color(rgb(GOLD)),
+                )
+            })
+    }
+    fn review_panel(&self, h: &History, cx: &Context<Self>) -> Div {
+        let p = self.preview.as_ref().unwrap();
+        const PER_PAGE: usize = 40;
+        let pages = p.changes.len().div_ceil(PER_PAGE);
+        let publication = match p.published {
+            Some(0) => "No matches in local remote-tracking branches.".to_owned(),
+            Some(n) => format!(
+                "Commits on remote-tracking branches: {n}. Check with your team before you rewrite them."
+            ),
+            None => "Cannot check for published commits. Check the branch manually.".to_owned(),
+        };
+        column()
+            .gap_3()
+            .child(title(format!("Review  /  {}", h.repo.branch)))
+            .child(muted(h.repo.path.clone()))
+            .child(format!(
+                "Field edits: {}   ·   Commits to rewrite: {}",
+                p.changes.len(),
+                p.rewritten_count
+            ))
+            .child(muted(publication).text_color(rgb(GOLD)))
+            .when(p.signed > 0, |d| {
+                d.child(
+                    muted(format!("Original signatures to remove: {}", p.signed))
+                        .text_color(rgb(GOLD)),
+                )
+            })
+            .child(check(
+                "resign",
+                "Sign again with my key",
+                self.prefs.resign,
+                cx,
+                |s, v| s.prefs.resign = v,
+            ))
+            .child(check(
+                "note",
+                "Add a git-knife note",
+                self.prefs.note,
+                cx,
+                |s, v| s.prefs.note = v,
+            ))
+            .child(button("apply", "Back up and apply", cx, Self::write).primary())
+            .when(pages > 1, |d| {
+                d.child(
+                    row()
+                        .child(
+                            button("prev-change", "Back", cx, |s, _, _| {
+                                s.review_page = s.review_page.saturating_sub(1)
+                            })
+                            .disabled(self.review_page == 0),
+                        )
+                        .child(muted(format!("{} / {}", self.review_page + 1, pages)))
+                        .child(
+                            button("next-change", "Next", cx, |s, _, _| {
+                                s.review_page += 1
+                            })
+                            .disabled(self.review_page + 1 >= pages),
+                        ),
+                )
+            })
+            .children(
+                p.changes
+                    .iter()
+                    .skip(self.review_page * PER_PAGE)
+                    .take(PER_PAGE)
+                    .map(|change| {
+                        let visible = |v: &str| {
+                            if v.is_empty() {
+                                "(empty)".into()
+                            } else {
+                                v.replace('\r', "␍").replace('\n', "↵\n")
+                            }
+                        };
+                        column()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .border_t_1()
+                            .border_color(rgb(EDGE))
+                            .pt_3()
+                            .child(muted(format!("{}  /  {}", &change.hash[..8], change.field)))
+                            .child(
+                                div()
+                                    .text_color(rgb(0xff9a9e))
+                                    .child(format!("− {}", visible(&change.before))),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(MINT))
+                                    .child(format!("+ {}", visible(&change.after))),
+                            )
+                    }),
+            )
     }
     fn panel(&self, h: &History, cx: &Context<Self>) -> AnyElement {
         let body = match self.panel {
             Panel::Edit => self.editor_panel(h, cx),
+            Panel::Review => self.review_panel(h, cx),
             Panel::Branches => {
                 let branches = h.repo.branches.iter().enumerate().map(|(i, b)| {
                     button(("branch", i), b.clone(), cx, move |s, w, cx| {

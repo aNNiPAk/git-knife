@@ -1,17 +1,52 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod view;
-use git_knife::{Drafts, History, Repository, Result};
+use git_knife::{Drafts, History, Outcome, Plan, Repository, Result};
 use gpui::*;
 use gpui_component::{
     Root, Theme, ThemeMode,
     input::{InputEvent, InputState},
 };
-use std::{path::Path, sync::Arc};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
+#[derive(Serialize, Deserialize)]
+struct Preferences {
+    note: bool,
+    resign: bool,
+}
+impl Preferences {
+    fn path() -> Option<PathBuf> {
+        Some(
+            dirs::config_dir()?
+                .join("git-knife-gpui")
+                .join("settings.json"),
+        )
+    }
+    fn load() -> Self {
+        Self::path()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or(Self {
+                note: true,
+                resign: false,
+            })
+    }
+    fn save(&self) -> Result<()> {
+        let p = Self::path().ok_or("Cannot access the settings directory")?;
+        fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::write(p, serde_json::to_vec(self).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())
+    }
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     Edit,
     Branches,
+    Review,
     Discard,
 }
 struct Knife {
@@ -22,6 +57,9 @@ struct Knife {
     selected: usize,
     editor: Vec<Entity<InputState>>,
     watch: Vec<Subscription>,
+    preview: Option<Arc<Plan>>,
+    review_page: usize,
+    prefs: Preferences,
     status: String,
     error: bool,
     busy: bool,
@@ -60,6 +98,9 @@ impl Knife {
             selected: 0,
             editor: vec![],
             watch: vec![],
+            preview: None,
+            review_page: 0,
+            prefs: Preferences::load(),
             status: "Select a folder or enter a path".into(),
             error: false,
             busy: false,
@@ -167,6 +208,7 @@ impl Knife {
             .update(cx, |p, cx| p.set_value(h.repo.path.clone(), w, cx));
         self.history = Some(Arc::new(h));
         self.drafts.clear();
+        self.preview = None;
         self.scroll = UniformListScrollHandle::new();
         self.select(0, w, cx);
         self.say("Edits stay in memory until you confirm them", false, cx);
@@ -180,6 +222,7 @@ impl Knife {
         };
         self.panel = Panel::Edit;
         self.selected = i;
+        self.preview = None;
         self.editor.clear();
         self.watch.clear();
         let fields = self.drafts.get(&row.hash).unwrap_or(&row.fields);
@@ -207,6 +250,7 @@ impl Knife {
                     if *draft == c.fields {
                         s.drafts.remove(&c.hash);
                     }
+                    s.preview = None;
                     cx.notify();
                 }));
             self.editor.push(input);
@@ -233,6 +277,85 @@ impl Knife {
             |s, h, _, cx| {
                 s.say(format!("Commits loaded: {}", h.rows.len()), false, cx);
                 s.history = Some(Arc::new(h))
+            },
+            w,
+            cx,
+        )
+    }
+    fn review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(h) = self.history.clone() else {
+            return;
+        };
+        let drafts = self.drafts.clone();
+        self.job(
+            "Checking the commit graph…",
+            move || h.preview(&drafts),
+            |s, p, _, cx| {
+                s.preview = Some(Arc::new(p));
+                s.review_page = 0;
+                s.panel = Panel::Review;
+                s.say("Review the changes before you apply them", false, cx)
+            },
+            w,
+            cx,
+        )
+    }
+    fn write(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(h) = self.history.clone() else {
+            return;
+        };
+        if self.path.read(cx).value().as_ref() != h.repo.path.as_str() {
+            self.say(
+                "The path changed. Enter the original repository path before you apply changes.",
+                true,
+                cx,
+            );
+            return;
+        }
+        let plan = self.preview.clone();
+        let (note, resign) = (self.prefs.note, self.prefs.resign);
+        let panel = self.panel;
+        self.job(
+            "Updating branch…",
+            move || {
+                let result: Outcome = match panel {
+                    Panel::Review => plan.ok_or("No preview available")?.apply(note, resign)?,
+                    _ => return Err("Confirmation required".into()),
+                };
+                // A refresh failure cannot undo a successful transaction.
+                let new = Repository::open(&h.repo.path, Some(&h.repo.branch))
+                    .and_then(Repository::history);
+                Ok((result, new))
+            },
+            |s, (out, h), w, cx| {
+                s.drafts.clear();
+                s.preview = None;
+                match h {
+                    Ok(h) => {
+                        s.install(h, w, cx);
+                        if let Some(warning) = out.warning {
+                            s.say(warning, true, cx)
+                        } else {
+                            s.say(
+                                format!(
+                                    "Done · {} · Backup: {}",
+                                    &out.new_head[..8],
+                                    out.backup_ref
+                                ),
+                                false,
+                                cx,
+                            )
+                        }
+                    }
+                    Err(e) => {
+                        s.history = None;
+                        s.say(
+                            format!("Git updated the branch but could not reload the history: {e}"),
+                            true,
+                            cx,
+                        )
+                    }
+                }
             },
             w,
             cx,
