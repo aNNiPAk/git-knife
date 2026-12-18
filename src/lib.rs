@@ -1,9 +1,13 @@
 //! A snapshot is tied to a local branch tip. Pages and previews use that object ID.
 mod commit;
 mod git;
+mod rewrite;
 pub use commit::{Commit, Fields, LABELS};
+pub use rewrite::{Change, Plan};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 pub type Result<T> = std::result::Result<T, String>;
+pub type Drafts = BTreeMap<String, Fields>;
 pub const PAGE: usize = 200;
 
 #[derive(Clone, Debug)]
