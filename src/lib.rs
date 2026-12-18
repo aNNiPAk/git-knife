@@ -1,4 +1,5 @@
 //! A snapshot is tied to a local branch tip. Pages and previews use that object ID.
+pub mod bulk;
 mod commit;
 mod git;
 mod rewrite;

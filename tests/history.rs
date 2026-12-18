@@ -1,4 +1,4 @@
-use git_knife::{Drafts, History, Repository};
+use git_knife::{Drafts, History, Repository, bulk::Search};
 use std::{
     fs,
     io::Write,
@@ -144,6 +144,27 @@ fn exact_message_bytes_and_unusual_headers() {
         r.git(&["cat-file", "commit", "HEAD"])
             .contains("x-extra preserved")
     );
+}
+#[test]
+fn bulk_composes_and_reverts_literal_dollar_and_groups() {
+    let r = Repo::new();
+    let h = r.view();
+    let mut op = Search {
+        find: "OLD".into(),
+        replace: "$1".into(),
+        regex: false,
+        case_sensitive: false,
+        fields: [false, false, true, false, false, true, false],
+    };
+    let first = op.run(&h, Drafts::new()).unwrap();
+    assert_eq!((first.commits, first.replacements), (1, 2));
+    assert_eq!(first.drafts[&h.repo.tip][2], "$1@example.org");
+    op.regex = true;
+    op.find = r"\$1(@.*)".into();
+    op.replace = "old$1".into();
+    assert!(op.run(&h, first.drafts).unwrap().drafts.is_empty());
+    op.find = "(".into();
+    assert!(op.run(&h, Drafts::new()).is_err());
 }
 #[test]
 fn invalid_inputs_cannot_move_refs() {
