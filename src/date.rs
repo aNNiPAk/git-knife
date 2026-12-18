@@ -1,10 +1,11 @@
 //! Keep the offset stored in Git, independent of the system time zone.
-use chrono::{DateTime, Datelike, Months, NaiveDate, NaiveTime, SecondsFormat};
+use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveTime, SecondsFormat};
 use gpui::{App, AppContext, Context, Entity, Window};
 use gpui::{
     Corner, InteractiveElement, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder,
     px, rgb,
 };
+use gpui::{FocusHandle, MouseButton, StatefulInteractiveElement, Subscription};
 use gpui_component::input::InputState;
 use gpui_component::{
     Disableable, IconName, Sizable,
@@ -15,6 +16,31 @@ use std::{cell::Cell, rc::Rc};
 
 const DAY: &str = "%d.%m.%Y";
 const TIME: &str = "%H:%M:%S";
+
+const PARTS: [std::ops::Range<usize>; 6] = [0..2, 3..5, 6..10, 0..2, 3..5, 6..8];
+
+fn step(value: &str, part: usize, up: bool) -> Option<String> {
+    if part < 3 {
+        let day = NaiveDate::parse_from_str(value, DAY).ok()?;
+        let months = Months::new(if part == 2 { 12 } else { 1 });
+        let next = match (part, up) {
+            (0, true) => day.checked_add_days(Days::new(1)),
+            (0, false) => day.checked_sub_days(Days::new(1)),
+            (_, true) => day.checked_add_months(months),
+            (_, false) => day.checked_sub_months(months),
+        }?;
+        return (1969..=9999)
+            .contains(&next.year())
+            .then(|| next.format(DAY).to_string());
+    }
+    let range = PARTS[part].clone();
+    let number = value.get(range.clone())?.parse::<i32>().ok()?;
+    let limit = if part == 3 { 24 } else { 60 };
+    let next = (number + if up { 1 } else { -1 }).rem_euclid(limit);
+    let mut result = value.to_owned();
+    result.replace_range(range, &format!("{next:02}"));
+    Some(result)
+}
 
 pub fn summary(value: &str) -> String {
     DateTime::parse_from_rfc3339(value)
@@ -59,6 +85,10 @@ fn combine(day: &str, time: &str, offset: &str) -> Result<String, &'static str> 
 }
 
 pub struct DateInputs {
+    focus: [FocusHandle; 6],
+    digits: Rc<Cell<usize>>,
+    wheel: Rc<Cell<gpui::Pixels>>,
+    _blur: Vec<Subscription>,
     month: Rc<Cell<NaiveDate>>,
     pub error: Option<&'static str>,
     pub day: Entity<InputState>,
@@ -68,7 +98,7 @@ pub struct DateInputs {
 
 impl DateInputs {
     fn parts(value: &str) -> (String, String, String) {
-        // Git Keep dates outside the RFC 3339 range intact when the user
+        // Keep dates outside the RFC 3339 range intact when the user
         // edits other fields.
         match DateTime::parse_from_rfc3339(value) {
             Ok(dt) => (
@@ -81,6 +111,7 @@ impl DateInputs {
     }
     pub fn set(&self, value: &str, w: &mut Window, cx: &mut App) {
         let (day, time, offset) = Self::parts(value);
+        self.digits.set(0);
         for (input, text) in [(&self.day, day), (&self.time, time), (&self.offset, offset)] {
             input.update(cx, |s, cx| s.set_value(text, w, cx));
         }
@@ -88,7 +119,25 @@ impl DateInputs {
 
     pub fn new<T: 'static>(value: &str, window: &mut Window, cx: &mut Context<T>) -> Self {
         let (day, time, offset) = Self::parts(value);
+        let focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        let digits = Rc::new(Cell::new(0));
+        let wheel = Rc::new(Cell::new(px(0.)));
+        let blur = focus
+            .iter()
+            .map(|handle| {
+                let digits = digits.clone();
+                let wheel = wheel.clone();
+                cx.on_blur(handle, window, move |_, _, _| {
+                    digits.set(0);
+                    wheel.set(px(0.));
+                })
+            })
+            .collect();
         Self {
+            focus,
+            digits,
+            wheel,
+            _blur: blur,
             month: Rc::new(Cell::new(
                 NaiveDate::parse_from_str(&day, DAY)
                     .unwrap_or_default()
@@ -96,16 +145,8 @@ impl DateInputs {
                     .unwrap(),
             )),
             error: None,
-            day: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .mask_pattern("99.99.9999")
-                    .default_value(day)
-            }),
-            time: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .mask_pattern("99:99:99")
-                    .default_value(time)
-            }),
+            day: cx.new(|cx| InputState::new(window, cx).default_value(day)),
+            time: cx.new(|cx| InputState::new(window, cx).default_value(time)),
             offset: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("+03:00")
@@ -143,6 +184,173 @@ const MONTHS: [&str; 12] = [
 ];
 
 impl DateInputs {
+    pub fn segments(&self, field: usize, time: bool, cx: &App) -> impl IntoElement + use<> {
+        let start = if time { 3 } else { 0 };
+        let input = if time { &self.time } else { &self.day };
+        let value = input.read(cx).value();
+        let mut row = div().flex().items_center().gap_1();
+        for part in start..start + 3 {
+            if part != start {
+                row = row.child(if time { ":" } else { "." });
+            }
+            let range = PARTS[part].clone();
+            let label = value.get(range.clone()).unwrap_or("--").to_owned();
+            let arrow = |up: bool| {
+                let focus = self.focus[part].clone();
+                let digits = self.digits.clone();
+                let input = input.clone();
+                let id = if up { "increase" } else { "decrease" };
+                div()
+                    .id((id, field * 6 + part))
+                    .debug_selector(|| format!("{id}-{field}-{part}"))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .h(px(20.))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_color(rgb(0x9caec2))
+                    .hover(|d| d.bg(rgb(0x304251)))
+                    .child(
+                        gpui_component::Icon::new(if up {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .small(),
+                    )
+                    .on_click(move |_, w, cx| {
+                        focus.focus(w);
+                        digits.set(0);
+                        input.update(cx, |state, cx| {
+                            if let Some(next) = step(&state.value(), part, up) {
+                                state.set_value(next, w, cx);
+                            }
+                        });
+                    })
+            };
+            let focus = self.focus.clone();
+            let digits = self.digits.clone();
+            let target = input.clone();
+            let number = div()
+                .id(("date-part", field * 6 + part))
+                .debug_selector(|| format!("part-{field}-{part}"))
+                .track_focus(&focus[part])
+                .tab_stop(true)
+                .rounded_sm()
+                .text_center()
+                .cursor_pointer()
+                .py_1()
+                .hover(|d| d.bg(rgb(0x304251)))
+                .focus(|d| d.bg(rgb(0x28645e)).text_color(rgb(0xffffff)))
+                .child(label)
+                .on_mouse_down(MouseButton::Left, {
+                    let handle = focus[part].clone();
+                    let digits = digits.clone();
+                    move |_, w, _| {
+                        digits.set(0);
+                        handle.focus(w);
+                    }
+                })
+                .on_scroll_wheel({
+                    let handle = focus[part].clone();
+                    let input = input.clone();
+                    let digits = digits.clone();
+                    let distance = self.wheel.clone();
+                    move |event, w, cx| {
+                        if !handle.is_focused(w) {
+                            return;
+                        }
+                        let delta = event.delta.pixel_delta(px(32.)).y;
+                        if delta == px(0.) {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        let total = distance.get() + delta;
+                        if total.abs() < px(28.) {
+                            distance.set(total);
+                            return;
+                        }
+                        distance.set(px(0.));
+                        digits.set(0);
+                        input.update(cx, |state, cx| {
+                            if let Some(next) = step(&state.value(), part, total > px(0.)) {
+                                state.set_value(next, w, cx);
+                            }
+                        });
+                    }
+                })
+                .on_key_down(move |event, w, cx| {
+                    let key = &event.keystroke;
+                    if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
+                        return;
+                    }
+                    let count = digits.replace(0);
+                    match key.key.as_str() {
+                        "left" if part > 0 => focus[part - 1].focus(w),
+                        "right" if part < 5 => focus[part + 1].focus(w),
+                        "." | ":" | "/" | "space" => {
+                            // A complete number has already advanced the focus.
+                            if count > 0 && part < 5 {
+                                focus[part + 1].focus(w);
+                            }
+                        }
+                        "backspace" if count == 0 && part > 0 => focus[part - 1].focus(w),
+                        "up" | "down" => target.update(cx, |s, cx| {
+                            if let Some(next) = step(&s.value(), part, key.key == "up") {
+                                s.set_value(next, w, cx);
+                            }
+                        }),
+                        k if (k.len() == 1 && k.as_bytes()[0].is_ascii_digit())
+                            || (k == "backspace" && count > 0) =>
+                        {
+                            let mut text = target.read(cx).value().to_string();
+                            let Some(old) = text.get(range.clone()) else {
+                                return;
+                            };
+                            let width = range.len();
+                            let mut typed = old[width - count..].to_string();
+                            if k == "backspace" {
+                                typed.pop();
+                            } else {
+                                typed.push_str(k);
+                            }
+                            let replacement = if width == 4 {
+                                format!("{typed:_>4}")
+                            } else if typed.is_empty() {
+                                "__".to_owned()
+                            } else {
+                                format!("{typed:0>2}")
+                            };
+                            text.replace_range(range.clone(), &replacement);
+                            target.update(cx, |s, cx| s.set_value(text, w, cx));
+                            if typed.len() == width {
+                                if part < 5 {
+                                    focus[part + 1].focus(w);
+                                }
+                            } else {
+                                digits.set(typed.len());
+                            }
+                        }
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                });
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .rounded_md()
+                    .bg(rgb(0x101419))
+                    .w(px(if part == 2 { 54. } else { 32. }))
+                    .child(arrow(true))
+                    .child(number)
+                    .child(arrow(false)),
+            );
+        }
+        row
+    }
+
     pub fn calendar(&self, field: usize) -> impl IntoElement + use<> {
         let input = self.day.clone();
         let cursor = self.month.clone();

@@ -639,6 +639,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn date_keyboard_and_mouse(cx: &mut TestAppContext) {
+        let (app, cx, _git) = test_editor(cx);
+        app.update_in(cx, |s, w, cx| s.select(1, w, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+            let bounds = cx.debug_bounds(id).unwrap();
+            cx.simulate_click(bounds.center(), Default::default());
+            cx.run_until_parked();
+        };
+        let value = |cx: &mut gpui::VisualTestContext| {
+            app.update_in(cx, |s, _, cx| s.dates[0].value(cx).unwrap())
+        };
+        click(cx, "part-3-0");
+        cx.simulate_keystrokes("3 1 0 1 2 0 2 4 0 8 1 5 0 9");
+        cx.run_until_parked();
+        assert_eq!(value(cx), "2024-01-31T08:15:09+05:45");
+        cx.simulate_keystrokes("left up right down");
+        cx.run_until_parked();
+        assert_eq!(value(cx), "2024-01-31T08:16:08+05:45");
+        click(cx, "increase-3-1");
+        assert_eq!(value(cx), "2024-02-29T08:16:08+05:45");
+        click(cx, "decrease-3-3");
+        assert_eq!(value(cx), "2024-02-29T07:16:08+05:45");
+        click(cx, "part-3-3");
+        cx.simulate_keystrokes("tab up shift-tab down");
+        cx.run_until_parked();
+        assert_eq!(value(cx), "2024-02-29T06:17:08+05:45");
+        click(cx, "part-3-0");
+        cx.simulate_keystrokes("1 8 . 1 2 . 2 0 1 backspace 2 6");
+        cx.run_until_parked();
+        assert_eq!(value(cx), "2026-12-18T06:17:08+05:45");
+        click(cx, "part-3-4");
+        let position = cx.debug_bounds("part-3-4").unwrap().center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(value(cx), "2026-12-18T06:18:08+05:45");
+    }
+
+    #[gpui::test]
     fn date_edits(cx: &mut TestAppContext) {
         let (app, cx, git) = test_editor(cx);
         let before = git(&["rev-parse", "HEAD"]);

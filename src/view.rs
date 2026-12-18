@@ -362,28 +362,16 @@ impl Knife {
                                     column().gap_1().child(muted(LABELS[i + 2])).child(
                                         row()
                                             .gap_1()
-                                            .child(fill().child(Input::new(&date.day)))
+                                            .child(date.segments(i + 2, false, cx))
                                             .child(date.calendar(i + 2)),
                                     ),
                                 ),
                             )
-                            .child(
-                                column()
-                                    .w(px(108.))
-                                    .gap_1()
-                                    .child(muted("Time"))
-                                    .child(Input::new(&date.time)),
-                            )
-                            .when(self.advanced_dates, |row| {
-                                row.child(
-                                    column()
-                                        .debug_selector(|| format!("offset-{}", i + 2))
-                                        .w(px(94.))
-                                        .gap_1()
-                                        .child(muted("UTC offset"))
-                                        .child(Input::new(&date.offset)),
-                                )
-                            })
+                            .child(column().gap_1().child(muted("Time")).child(date.segments(
+                                i + 2,
+                                true,
+                                cx,
+                            )))
                             .child(
                                 column().gap_1().child(muted(" ")).child(
                                     button(("reset-date", index), "", cx, move |s, w, cx| {
@@ -397,6 +385,14 @@ impl Knife {
                                 ),
                             ),
                     )
+                    .when(self.advanced_dates, |panel| {
+                        panel.child(
+                            row()
+                                .debug_selector(|| format!("offset-{}", i + 2))
+                                .child(muted("UTC offset"))
+                                .child(div().w(px(100.)).child(Input::new(&date.offset))),
+                        )
+                    })
                     .when_some(date.error, |d, error| {
                         d.child(muted(error).text_color(rgb(0xff9999)))
                     })

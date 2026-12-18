@@ -29,7 +29,9 @@ To open a specific branch, use `cargo run --locked -- /path/to/repo main`.
 
 **Find and replace** searches only the commits you loaded. Select **Load all** to search the full history.
 
-Use the calendar or enter a date as `DD.MM.YYYY`. Enter the time as `HH:MM:SS`.
+Use the calendar or select a number and turn the mouse wheel.
+You can also type `DDMMYYYY` and `HHMMSS` without separators.
+Use **Tab** or **Left** and **Right** to move between numbers. Use **Up** and **Down** to change a number.
 Each date keeps its UTC offset. Select **Advanced** to edit the offsets.
 **Copy author date and time** also copies the offset when **Advanced** is on.
 
