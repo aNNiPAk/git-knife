@@ -2123,7 +2123,7 @@ checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
 
 [[package]]
 name = "git-knife"
-version = "0.4.0-alpha.3"
+version = "0.4.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
