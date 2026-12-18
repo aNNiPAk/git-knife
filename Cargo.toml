@@ -1,0 +1,11 @@
+[package]
+name = "git-knife"
+edition = "2024"
+version = "0.4.0-alpha.1"
+publish = false
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
