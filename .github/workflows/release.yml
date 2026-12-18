@@ -24,10 +24,12 @@ jobs:
             platform: linux-x86_64
           - os: windows-2025
             platform: windows-x86_64
-          - os: macos-26
+          - os: macos-15-intel
             platform: macos-arm64
+            arch: arm64
           - os: macos-15-intel
             platform: macos-x86_64
+            arch: x86_64
     env:
       PACKAGE: git-knife-${{ github.ref_name }}-${{ matrix.platform }}
     steps:
@@ -73,14 +75,33 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo +stable test --locked --features ui-tests
       - name: Build the desktop app and command-line tool
+        if: matrix.arch != 'arm64'
         run: cargo +stable build --release --locked --bins
+
+      - name: Cross-compile for Apple Silicon on Intel
+        if: matrix.arch == 'arm64'
+        run: |
+          rustup target add --toolchain stable aarch64-apple-darwin
+          cargo +stable build --release --locked --bins --target aarch64-apple-darwin
 
       - name: Package for Linux or macOS
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
         run: |
+          bin_dir=target/release
+          if [[ "$MACOS_ARCH" == arm64 ]]; then
+            bin_dir=target/aarch64-apple-darwin/release
+          fi
           mkdir -p "dist/$PACKAGE"
-          cp target/release/git-knife target/release/bulk_rewrite README.md "dist/$PACKAGE/"
+          for bin in git-knife bulk_rewrite; do
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              lipo "$bin_dir/$bin" -verify_arch "$MACOS_ARCH"
+            fi
+            cp "$bin_dir/$bin" "dist/$PACKAGE/"
+          done
+          cp README.md "dist/$PACKAGE/"
           tar -czf "dist/$PACKAGE.tar.gz" -C dist "$PACKAGE"
 
       - name: Package for Windows
