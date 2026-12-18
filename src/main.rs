@@ -651,7 +651,15 @@ mod tests {
         let value = |cx: &mut gpui::VisualTestContext| {
             app.update_in(cx, |s, _, cx| s.dates[0].value(cx).unwrap())
         };
+        let day = cx.debug_bounds("digits-3-0").unwrap();
+        let month = cx.debug_bounds("digits-3-1").unwrap();
         click(cx, "part-3-0");
+        assert_eq!(cx.debug_bounds("digits-3-0").unwrap(), day);
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("digits-3-0").unwrap(), day);
+        assert_eq!(cx.debug_bounds("digits-3-1").unwrap(), month);
+        cx.simulate_keystrokes("left");
         cx.simulate_keystrokes("3 1 0 1 2 0 2 4 0 8 1 5 0 9");
         cx.run_until_parked();
         assert_eq!(value(cx), "2024-01-31T08:15:09+05:45");

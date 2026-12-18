@@ -238,12 +238,18 @@ impl DateInputs {
                 .track_focus(&focus[part])
                 .tab_stop(true)
                 .rounded_sm()
-                .text_center()
+                .flex()
+                .items_center()
+                .justify_center()
                 .cursor_pointer()
                 .py_1()
                 .hover(|d| d.bg(rgb(0x304251)))
                 .focus(|d| d.bg(rgb(0x28645e)).text_color(rgb(0xffffff)))
-                .child(label)
+                .child(
+                    div()
+                        .debug_selector(|| format!("digits-{field}-{part}"))
+                        .child(label),
+                )
                 .on_mouse_down(MouseButton::Left, {
                     let handle = focus[part].clone();
                     let digits = digits.clone();
