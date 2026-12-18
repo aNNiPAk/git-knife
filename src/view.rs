@@ -131,6 +131,16 @@ impl Knife {
                 .ghost(),
             )
             .child(fill())
+            .child(button(
+                "backups",
+                format!("Backups  ·  {}", h.repo.backups.len()),
+                cx,
+                |s, _, cx| {
+                    if s.can_leave(cx) {
+                        s.panel = Panel::Backups
+                    }
+                },
+            ))
             .child(
                 button("discard", "Discard", cx, |s, _, _| {
                     s.panel = Panel::Discard
@@ -438,6 +448,52 @@ impl Knife {
                     .gap_2()
                     .child(title("Local branches"))
                     .children(branches)
+            }
+            Panel::Backups => {
+                let backups = h.repo.backups.iter().enumerate().map(|(i, b)| {
+                    let info = column()
+                        .child(b.time.clone())
+                        .child(muted(b.target[..8].to_string()));
+                    let restore = button(
+                        ("restore", i),
+                        "Restore…",
+                        cx,
+                        move |s, _, _| s.panel = Panel::Restore(i),
+                    );
+                    row().child(info).child(fill()).child(restore)
+                });
+                column()
+                    .gap_3()
+                    .child(title("Backups"))
+                    .when(h.repo.backups.is_empty(), |d| {
+                        d.child(muted("This branch has no backups."))
+                    })
+                    .children(backups)
+            }
+            Panel::Restore(i) => {
+                let target = &h.repo.backups[i].target;
+                let warning =
+                    "Git will save the current tip. Restore stops if the file contents differ.";
+                column()
+                    .gap_3()
+                    .child(title("Restore this branch?"))
+                    .child(muted(h.repo.path.clone()))
+                    .child(format!(
+                        "{}   {}  →  {}",
+                        h.repo.branch,
+                        &h.repo.tip[..8],
+                        &target[..8]
+                    ))
+                    .child(warning)
+                    .child(
+                        button(
+                            "restore-confirm",
+                            "Back up and restore",
+                            cx,
+                            Self::write,
+                        )
+                        .primary(),
+                    )
             }
             Panel::Discard => {
                 let reset = button(

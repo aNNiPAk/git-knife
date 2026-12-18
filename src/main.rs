@@ -46,6 +46,8 @@ impl Preferences {
 enum Panel {
     Edit,
     Branches,
+    Backups,
+    Restore(usize),
     Review,
     Discard,
 }
@@ -320,6 +322,7 @@ impl Knife {
             move || {
                 let result: Outcome = match panel {
                     Panel::Review => plan.ok_or("No preview available")?.apply(note, resign)?,
+                    Panel::Restore(i) => h.repo.restore(i)?,
                     _ => return Err("Confirmation required".into()),
                 };
                 // A refresh failure cannot undo a successful transaction.
@@ -432,7 +435,8 @@ fn main() {
 
 #[cfg(all(test, feature = "ui-tests"))]
 mod tests {
-    use super::launch;
+    use super::{Knife, Panel, Root, launch};
+    use gpui::{AppContext, TestAppContext};
     #[test]
     fn cli_launch() {
         assert_eq!(
@@ -444,5 +448,67 @@ mod tests {
             (".".into(), Some("main".into()))
         );
         assert!(launch(&["a".into(), "b".into(), "c".into()]).is_err());
+    }
+    #[gpui::test]
+    fn edits_preview_apply_restore(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_string();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "user@example.org"]);
+        git(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "original"]);
+        git(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "next"]);
+        let before = git(&["rev-parse", "HEAD"]);
+        cx.update(gpui_component::init);
+        let mut entity = None;
+        let (_root, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Knife::new(w, cx));
+            entity = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let app = entity.unwrap();
+        app.update_in(cx, |s, w, cx| s.open(path.clone(), None, false, w, cx));
+        cx.run_until_parked();
+        let second = cx.debug_bounds("commit-1").expect("second row in the list");
+        assert!(second.size.width > gpui::px(100.));
+        cx.simulate_click(second.center(), Default::default());
+        app.update_in(cx, |s, w, cx| {
+            assert_eq!(s.selected, 1);
+            assert!(s.history.is_some(), "{}", s.status);
+            s.editor[0].update(cx, |field, cx| field.set_value("corrected", w, cx));
+        });
+        cx.run_until_parked();
+        app.update_in(cx, |s, w, cx| {
+            assert_eq!(s.drafts.len(), 1);
+            s.review(w, cx)
+        });
+        cx.run_until_parked();
+        app.update_in(cx, |s, w, cx| {
+            assert!(s.panel == Panel::Review, "{}", s.status);
+            assert_eq!(s.preview.as_ref().unwrap().changes.len(), 1);
+            s.prefs.note = false;
+            s.write(w, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            git(&["log", "-1", "--format=%s", "HEAD^"]).trim(),
+            "corrected"
+        );
+        app.update_in(cx, |s, w, cx| {
+            assert!(s.drafts.is_empty());
+            s.panel = Panel::Restore(0);
+            s.write(w, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(before, git(&["rev-parse", "HEAD"]));
     }
 }
