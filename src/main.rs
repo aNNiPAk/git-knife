@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod date;
 mod view;
+use date::DateInputs;
 use git_knife::{
     Drafts, History, Outcome, Plan, Repository, Result,
     bulk::{Matches, Search},
@@ -62,6 +64,8 @@ struct Knife {
     panel: Panel,
     selected: usize,
     editor: Vec<Entity<InputState>>,
+    dates: Vec<DateInputs>,
+    advanced_dates: bool,
     watch: Vec<Subscription>,
     find: Entity<InputState>,
     replace: Entity<InputState>,
@@ -120,6 +124,8 @@ impl Knife {
             panel: Panel::Edit,
             selected: 0,
             editor: vec![],
+            dates: vec![],
+            advanced_dates: false,
             watch: vec![],
             find,
             replace,
@@ -170,11 +176,14 @@ impl Knife {
         })
         .detach();
     }
+    fn invalid_date(&self) -> bool {
+        self.dates.iter().any(|d| d.error.is_some())
+    }
     fn can_leave(&mut self, cx: &mut Context<Self>) -> bool {
         if self.busy {
             return false;
         }
-        if self.drafts.is_empty() {
+        if self.drafts.is_empty() && !self.invalid_date() {
             return true;
         }
         self.say("Apply or discard your edits first.", true, cx);
@@ -259,40 +268,71 @@ impl Knife {
         self.preview = None;
         self.matches = None;
         self.editor.clear();
+        self.dates.clear();
         self.watch.clear();
         let fields = self.drafts.get(&row.hash).unwrap_or(&row.fields);
         for (k, v) in fields.iter().enumerate() {
-            let input = cx.new(|cx| {
-                let state = InputState::new(w, cx);
-                let state = if k == 0 {
-                    state.multi_line(true).rows(5)
-                } else {
-                    state
-                };
-                state.default_value(v.clone())
-            });
-            self.watch
-                .push(cx.subscribe(&input, move |s, input, event, cx| {
-                    if !matches!(event, InputEvent::Change) || s.busy || s.panel != Panel::Edit {
-                        return;
+            if k == 3 || k == 6 {
+                let date = DateInputs::new(v, w, cx);
+                for input in [&date.day, &date.time, &date.offset] {
+                    self.watch.push(cx.subscribe(input, move |s, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            s.edit_field(i, k, cx);
+                        }
+                    }));
+                }
+                self.editor.push(date.day.clone());
+                self.dates.push(date);
+            } else {
+                let input = cx.new(|cx| {
+                    let state = InputState::new(w, cx);
+                    if k == 0 {
+                        state.multi_line(true).rows(5)
+                    } else {
+                        state
                     }
-                    let c = &s.history.as_ref().unwrap().rows[i];
-                    let draft = s
-                        .drafts
-                        .entry(c.hash.clone())
-                        .or_insert_with(|| c.fields.clone());
-                    draft[k] = input.read(cx).value().to_string();
-                    if *draft == c.fields {
-                        s.drafts.remove(&c.hash);
-                    }
-                    s.preview = None;
-                    s.matches = None;
-                    cx.notify();
-                }));
-            self.editor.push(input);
+                    .default_value(v.clone())
+                });
+                self.watch
+                    .push(cx.subscribe(&input, move |s, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            s.edit_field(i, k, cx);
+                        }
+                    }));
+                self.editor.push(input);
+            }
         }
         cx.notify();
     }
+
+    fn edit_field(&mut self, i: usize, k: usize, cx: &mut Context<Self>) {
+        if self.busy || self.panel != Panel::Edit || i != self.selected {
+            return;
+        }
+        self.matches = None;
+        self.preview = None;
+        cx.notify();
+        let value = if k == 3 || k == 6 {
+            let inputs = &mut self.dates[usize::from(k == 6)];
+            let result = inputs.value(cx);
+            inputs.error = result.as_ref().err().copied();
+            // Keep incomplete dates out of the rewrite plan.
+            let Ok(value) = result else { return };
+            value
+        } else {
+            self.editor[k].read(cx).value().to_string()
+        };
+        let row = &self.history.as_ref().unwrap().rows[i];
+        let draft = self
+            .drafts
+            .entry(row.hash.clone())
+            .or_insert_with(|| row.fields.clone());
+        draft[k] = value;
+        if *draft == row.fields {
+            self.drafts.remove(&row.hash);
+        }
+    }
+
     fn more(&mut self, all: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(h) = self.history.clone() else {
             return;
@@ -348,6 +388,9 @@ impl Knife {
         )
     }
     fn review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.invalid_date() {
+            return;
+        }
         let Some(h) = self.history.clone() else {
             return;
         };
@@ -471,7 +514,7 @@ fn main() {
                         if state.busy {
                             return false;
                         }
-                        if state.drafts.is_empty() {
+                        if state.drafts.is_empty() && !state.invalid_date() {
                             return true;
                         }
                         let answer = w.prompt(
@@ -513,13 +556,18 @@ mod tests {
         );
         assert!(launch(&["a".into(), "b".into(), "c".into()]).is_err());
     }
-    #[gpui::test]
-    fn edits_preview_apply_restore(cx: &mut TestAppContext) {
+    fn test_editor(
+        cx: &mut TestAppContext,
+    ) -> (
+        gpui::Entity<Knife>,
+        &mut gpui::VisualTestContext,
+        impl Fn(&[&str]) -> String,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_str().unwrap().to_string();
-        let git = |args: &[&str]| {
+        let git = move |args: &[&str]| {
             let out = std::process::Command::new("git")
-                .current_dir(&path)
+                .current_dir(dir.path())
                 .args(args)
                 .output()
                 .unwrap();
@@ -529,9 +577,16 @@ mod tests {
         git(&["init", "-b", "main"]);
         git(&["config", "user.name", "Test"]);
         git(&["config", "user.email", "user@example.org"]);
-        git(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "original"]);
+        git(&[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "--date=2024-02-13T23:59:07+05:45",
+            "-m",
+            "original",
+        ]);
         git(&["commit", "--allow-empty", "--no-gpg-sign", "-m", "next"]);
-        let before = git(&["rev-parse", "HEAD"]);
+
         cx.update(gpui_component::init);
         let mut entity = None;
         let (_root, cx) = cx.add_window_view(|w, cx| {
@@ -542,6 +597,13 @@ mod tests {
         let app = entity.unwrap();
         app.update_in(cx, |s, w, cx| s.open(path.clone(), None, false, w, cx));
         cx.run_until_parked();
+        (app, cx, git)
+    }
+
+    #[gpui::test]
+    fn edits_preview_apply_restore(cx: &mut TestAppContext) {
+        let (app, cx, git) = test_editor(cx);
+        let before = git(&["rev-parse", "HEAD"]);
         let second = cx.debug_bounds("commit-1").expect("second row in the list");
         assert!(second.size.width > gpui::px(100.));
         cx.simulate_click(second.center(), Default::default());
@@ -574,5 +636,86 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(before, git(&["rev-parse", "HEAD"]));
+    }
+
+    #[gpui::test]
+    fn date_edits(cx: &mut TestAppContext) {
+        let (app, cx, git) = test_editor(cx);
+        let before = git(&["rev-parse", "HEAD"]);
+        app.update_in(cx, |s, w, cx| {
+            s.select(1, w, cx);
+            assert_eq!(s.dates[0].value(cx).unwrap(), "2024-02-13T23:59:07+05:45");
+            s.dates[0]
+                .day
+                .update(cx, |d, cx| d.set_value("31.02.2024", w, cx));
+        });
+        cx.run_until_parked();
+        app.update_in(cx, |s, w, cx| {
+            assert!(s.invalid_date());
+            assert!(!s.can_leave(cx));
+            s.review(w, cx);
+            assert!(!s.busy);
+        });
+        let trigger = cx.debug_bounds("calendar-3").expect("author calendar");
+        cx.simulate_click(trigger.center(), Default::default());
+        cx.run_until_parked();
+        let leap = cx.debug_bounds("day-3-29").expect("29 February");
+        cx.simulate_click(leap.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("offset-3").is_none());
+        let offset = app.update_in(cx, |s, _, cx| {
+            s.dates[1].offset.read(cx).value().to_string()
+        });
+        let copy = cx.debug_bounds("copy-date").expect("copy date button");
+        cx.simulate_click(copy.center(), Default::default());
+        cx.run_until_parked();
+        app.update_in(cx, |s, _, cx| {
+            assert_eq!(s.dates[0].value(cx).unwrap(), "2024-02-29T23:59:07+05:45");
+            assert_eq!(
+                s.dates[1].value(cx).unwrap(),
+                format!("2024-02-29T23:59:07{offset}")
+            );
+        });
+        let advanced = cx.debug_bounds("advanced-dates").unwrap();
+        cx.simulate_click(advanced.center(), Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("offset-3").is_some());
+        let copy = cx.debug_bounds("copy-date").unwrap();
+        cx.simulate_click(copy.center(), Default::default());
+        cx.run_until_parked();
+        app.update_in(cx, |s, w, cx| {
+            assert_eq!(s.dates[0].value(cx), s.dates[1].value(cx));
+            s.dates[1]
+                .day
+                .update(cx, |d, cx| d.set_value("01.03.2024", w, cx));
+            s.dates[1]
+                .time
+                .update(cx, |d, cx| d.set_value("08:15:02", w, cx));
+            s.dates[1]
+                .offset
+                .update(cx, |d, cx| d.set_value("-03:30", w, cx));
+        });
+        cx.run_until_parked();
+        app.update_in(cx, |s, w, cx| {
+            assert!(!s.invalid_date());
+            s.select(0, w, cx);
+            s.select(1, w, cx);
+            assert_eq!(s.dates[0].value(cx).unwrap(), "2024-02-29T23:59:07+05:45");
+            assert_eq!(s.dates[1].value(cx).unwrap(), "2024-03-01T08:15:02-03:30");
+            s.review(w, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(git(&["rev-parse", "HEAD"]), before);
+        app.update_in(cx, |s, w, cx| {
+            assert!(s.panel == Panel::Review, "{}", s.status);
+            assert_eq!(s.preview.as_ref().unwrap().changes.len(), 2);
+            s.prefs.note = false;
+            s.write(w, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            git(&["log", "-1", "--format=%aI %cI", "HEAD^"]).trim(),
+            "2024-02-29T23:59:07+05:45 2024-03-01T08:15:02-03:30"
+        );
     }
 }

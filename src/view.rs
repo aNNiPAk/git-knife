@@ -2,7 +2,7 @@ use super::*;
 use git_knife::LABELS;
 use gpui::prelude::FluentBuilder;
 use gpui_component::{
-    Disableable, Sizable,
+    Disableable, IconName, Sizable,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     input::Input,
@@ -132,10 +132,13 @@ impl Knife {
                 .ghost(),
             )
             .child(fill())
-            .child(button("bulk", "Find and replace", cx, |s, _, _| {
-                s.panel = Panel::Bulk;
-                s.matches = None;
-            }))
+            .child(
+                button("bulk", "Find and replace", cx, |s, _, _| {
+                    s.panel = Panel::Bulk;
+                    s.matches = None;
+                })
+                .disabled(self.invalid_date()),
+            )
             .child(button(
                 "backups",
                 format!("Backups  ·  {}", h.repo.backups.len()),
@@ -149,7 +152,7 @@ impl Knife {
             .child(
                 button("discard", "Discard", cx, |s, _, _| s.panel = Panel::Discard)
                     .ghost()
-                    .disabled(self.drafts.is_empty()),
+                    .disabled(self.drafts.is_empty() || self.invalid_date()),
             )
             .child(
                 button(
@@ -159,7 +162,7 @@ impl Knife {
                     Self::review,
                 )
                 .primary()
-                .disabled(self.drafts.is_empty()),
+                .disabled(self.drafts.is_empty() || self.invalid_date()),
             )
     }
     fn list(&self, h: &History, cx: &Context<Self>) -> Div {
@@ -196,7 +199,13 @@ impl Knife {
                             .border_color(rgb(EDGE))
                             .bg(rgb(if active { 0x1b3336 } else { BASE }))
                             .hover(|d| d.bg(rgb(0x202c36)))
-                            .on_click(cx.listener(move |s, _, w, cx| s.select(i, w, cx)))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                if s.invalid_date() {
+                                    s.say("Correct the date or reset the fields.", true, cx)
+                                } else {
+                                    s.select(i, w, cx)
+                                }
+                            }))
                             .child(
                                 row()
                                     .size_full()
@@ -240,12 +249,7 @@ impl Knife {
                                                             .text_color(rgb(MINT)),
                                                     )
                                                     .child(muted(f[1].clone()).flex_1().truncate())
-                                                    .child(muted(
-                                                        f[3].chars()
-                                                            .take(16)
-                                                            .collect::<String>()
-                                                            .replace('T', " "),
-                                                    )),
+                                                    .child(muted(date::summary(&f[3]))),
                                             ),
                                     ),
                             )
@@ -288,6 +292,17 @@ impl Knife {
     }
     fn editor_panel(&self, h: &History, cx: &Context<Self>) -> Div {
         let c = &h.rows[self.selected];
+        let author = &self.dates[0];
+        let committer = &self.dates[1];
+        let copy_value = author.with_offset_from(
+            if self.advanced_dates {
+                author
+            } else {
+                committer
+            },
+            cx,
+        );
+        let copy_disabled = copy_value.is_err() || copy_value == committer.value(cx);
         let field = |i: usize| {
             column()
                 .gap_1()
@@ -303,17 +318,35 @@ impl Knife {
                     .child(muted(c.short().to_string()).text_color(rgb(MINT)))
                     .child(fill())
                     .child(
+                        div().debug_selector(|| "advanced-dates".into()).child(
+                            check(
+                                "advanced",
+                                "Advanced",
+                                self.advanced_dates,
+                                cx,
+                                |s, value| {
+                                    s.advanced_dates = value;
+                                },
+                            )
+                            .disabled(self.advanced_dates && self.invalid_date()),
+                        ),
+                    )
+                    .child(
                         button("reset", "Reset fields", cx, |s, w, cx| {
                             s.drafts
                                 .remove(&s.history.as_ref().unwrap().rows[s.selected].hash);
                             s.select(s.selected, w, cx)
                         })
                         .ghost()
-                        .disabled(!self.drafts.contains_key(&c.hash)),
+                        .disabled(!self.drafts.contains_key(&c.hash) && !self.invalid_date()),
                     ),
             )
             .child(field(0))
             .children([1, 4].map(|i| {
+                let index = usize::from(i == 4);
+                let date = &self.dates[index];
+                let original = c.fields[i + 2].clone();
+                let unchanged = date.value(cx).as_deref() == Ok(original.as_str());
                 column()
                     .gap_2()
                     .flex_shrink_0()
@@ -322,11 +355,83 @@ impl Knife {
                             .child(fill().child(field(i)))
                             .child(fill().child(field(i + 1))),
                     )
-                    .child(field(i + 2))
+                    .child(
+                        row()
+                            .child(
+                                fill().child(
+                                    column().gap_1().child(muted(LABELS[i + 2])).child(
+                                        row()
+                                            .gap_1()
+                                            .child(fill().child(Input::new(&date.day)))
+                                            .child(date.calendar(i + 2)),
+                                    ),
+                                ),
+                            )
+                            .child(
+                                column()
+                                    .w(px(108.))
+                                    .gap_1()
+                                    .child(muted("Time"))
+                                    .child(Input::new(&date.time)),
+                            )
+                            .when(self.advanced_dates, |row| {
+                                row.child(
+                                    column()
+                                        .debug_selector(|| format!("offset-{}", i + 2))
+                                        .w(px(94.))
+                                        .gap_1()
+                                        .child(muted("UTC offset"))
+                                        .child(Input::new(&date.offset)),
+                                )
+                            })
+                            .child(
+                                column().gap_1().child(muted(" ")).child(
+                                    button(("reset-date", index), "", cx, move |s, w, cx| {
+                                        s.dates[index].set(&original, w, cx)
+                                    })
+                                    .icon(IconName::Undo2)
+                                    .ghost()
+                                    .compact()
+                                    .tooltip("Reset this date and time")
+                                    .disabled(unchanged),
+                                ),
+                            ),
+                    )
+                    .when_some(date.error, |d, error| {
+                        d.child(muted(error).text_color(rgb(0xff9999)))
+                    })
             }))
-            .child(muted(
-                "Date and time with time zone · 2026-03-01T10:00:00+03:00",
-            ))
+            .child(
+                row().child(fill()).child(
+                    div()
+                        .id("copy-author-date")
+                        .debug_selector(|| "copy-date".into())
+                        .child(
+                            button(
+                                "copy-timestamp",
+                                if self.advanced_dates {
+                                    "Copy author date, time and offset"
+                                } else {
+                                    "Copy author date and time"
+                                },
+                                cx,
+                                move |s, w, cx| {
+                                    if let Ok(value) = &copy_value {
+                                        s.dates[1].set(value, w, cx);
+                                    }
+                                },
+                            )
+                            .icon(IconName::Copy)
+                            .ghost()
+                            .tooltip(if self.advanced_dates {
+                                "Replace the committer timestamp and UTC offset"
+                            } else {
+                                "Keep the committer UTC offset"
+                            })
+                            .disabled(author.error.is_some() || copy_disabled),
+                        ),
+                ),
+            )
             .when(c.signed, |d| {
                 d.child(
                     muted("This commit is signed. You can sign it again during review.")
@@ -451,7 +556,10 @@ impl Knife {
                     .skip(self.review_page * PER_PAGE)
                     .take(PER_PAGE)
                     .map(|change| {
-                        let visible = |v: &str| {
+                        let visible = |v: &str, other: &str| {
+                            if change.field == LABELS[3] || change.field == LABELS[6] {
+                                return date::review(v, other, self.advanced_dates);
+                            }
                             if v.is_empty() {
                                 "(empty)".into()
                             } else {
@@ -468,12 +576,12 @@ impl Knife {
                             .child(
                                 div()
                                     .text_color(rgb(0xff9a9e))
-                                    .child(format!("− {}", visible(&change.before))),
+                                    .child(format!("− {}", visible(&change.before, &change.after))),
                             )
                             .child(
                                 div()
                                     .text_color(rgb(MINT))
-                                    .child(format!("+ {}", visible(&change.after))),
+                                    .child(format!("+ {}", visible(&change.after, &change.before))),
                             )
                     }),
             )

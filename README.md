@@ -29,6 +29,10 @@ To open a specific branch, use `cargo run --locked -- /path/to/repo main`.
 
 **Find and replace** searches only the commits you loaded. Select **Load all** to search the full history.
 
+Use the calendar or enter a date as `DD.MM.YYYY`. Enter the time as `HH:MM:SS`.
+Each date keeps its UTC offset. Select **Advanced** to edit the offsets.
+**Copy author date and time** also copies the offset when **Advanced** is on.
+
 Rewritten commits get new IDs and lose their original signatures. You can sign them again during review.
 Check with your team before you change shared history. The app does not push changes.
 
